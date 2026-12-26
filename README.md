@@ -104,7 +104,8 @@ ground truth and acts on nothing outside it. See
 
 - `allow.hosts` / `allow.cidrs` — what is in scope. Wildcards (`*.acme.example`)
   match one label.
-- `deny.*` — always wins over allow; carve out anything you must not touch.
+- `deny.*` — always wins over allow; carve out anything you must not touch. Here a
+  wildcard covers every level below it.
 - `ports` — optional; if present, `port_scan` refuses ports outside the list.
 - `expires` — after this date, every tool refuses until you renew authorization.
 

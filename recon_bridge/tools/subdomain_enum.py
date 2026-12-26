@@ -63,7 +63,8 @@ def _query_crtsh(domain: str) -> set[str]:
             _CRT_SH,
             params={"q": f"%.{domain}", "output": "json"},
             timeout=30.0,
-            follow_redirects=True,
+            # crt.sh is the only outside service we ask. Never go where it points.
+            follow_redirects=False,
         )
         resp.raise_for_status()
         for row in resp.json():

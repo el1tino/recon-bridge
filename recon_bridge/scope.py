@@ -69,6 +69,16 @@ def _parse_ip(text: str) -> ipaddress._BaseAddress | None:
     return getattr(ip, "ipv4_mapped", None) or ip
 
 
+def _spelled(host: str) -> str:
+    """One spelling for a name: lower case, no end dot, and letters such as ä in
+    the ``xn--`` form that DNS uses."""
+    labels = host.lower().rstrip(".").split(".")
+    try:
+        return ".".join(label.encode("idna").decode("ascii") for label in labels)
+    except UnicodeError:
+        return host.lower()
+
+
 class ScopeError(Exception):
     """Raised when a target is out of scope, denied, or the engagement lapsed."""
 
@@ -143,9 +153,12 @@ class Scope:
         return False
 
     def _host_allowed(self, host: str) -> bool:
-        host = host.lower()
+        """A wildcard covers one label: ``*.acme.example`` allows
+        ``app.acme.example`` but not ``a.b.acme.example``."""
+        labels = _spelled(host).split(".")
         for pattern in self.allow_hosts:
-            if pattern == host or fnmatch.fnmatch(host, pattern):
+            wanted = _spelled(pattern).split(".")
+            if len(wanted) == len(labels) and all(map(fnmatch.fnmatchcase, labels, wanted)):
                 return True
         return False
 
@@ -153,9 +166,9 @@ class Scope:
         return any(ip in n for n in self.allow_nets)
 
     def _denied(self, host: str, ips: Iterable[ipaddress._BaseAddress]) -> str | None:
-        host = host.lower()
+        """Unlike an allow rule, a deny wildcard covers every level below it."""
         for pattern in self.deny_hosts:
-            if pattern == host or fnmatch.fnmatch(host, pattern):
+            if fnmatch.fnmatchcase(_spelled(host), _spelled(pattern)):
                 return f"host {host} matches an explicit deny rule"
         for ip in ips:
             if any(ip in n for n in self.deny_nets):

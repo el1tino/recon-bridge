@@ -44,12 +44,18 @@ def port_scan(
             record.complete({"dry_run": True, "ports_requested": len(scan_ports)})
             return {"target": target, "dry_run": True, "open_ports": []}
 
+        if not record.addresses.found:
+            return {"target": target, "open_ports": [], "note": record.addresses.why_empty}
+
+        # Scan the address the guard checked. By name, it could be another one.
+        address = record.addresses.found[0]
         if have_binary("nmap"):
-            result = _nmap_scan(target, scan_ports, service_detection)
+            result = _nmap_scan(address, scan_ports, service_detection)
             engine = "nmap"
         else:
-            result = _tcp_connect_scan(target, scan_ports)
+            result = _tcp_connect_scan(address, scan_ports)
             engine = "tcp-connect (nmap not installed)"
+        result = {"target": target, "address": address, **result}
 
         record.complete({"engine": engine, "open_ports": len(result.get("open_ports", []))})
         result["engine"] = engine
@@ -57,16 +63,18 @@ def port_scan(
         return result
 
 
-def _nmap_scan(target: str, ports: list[int], service_detection: bool) -> dict[str, Any]:
+def _nmap_scan(address: str, ports: list[int], service_detection: bool) -> dict[str, Any]:
     port_arg = ",".join(str(p) for p in ports)
-    args = ["nmap", "-Pn", "-p", port_arg]
+    # -n: no name lookups of its own.
+    args = ["nmap", "-Pn", "-n", "-p", port_arg]
+    if ":" in address:
+        args.append("-6")
     if service_detection:
         args.append("-sV")
-    args.append(target)
+    args.append(address)
     res = run_cmd(args, timeout=300)
     open_ports = _parse_nmap(res.stdout)
     return {
-        "target": target,
         "open_ports": open_ports,
         "raw_available": True,
         "note": None if res.ok else f"nmap exited {res.returncode}: {res.stderr.strip()[:200]}",
@@ -93,12 +101,12 @@ def _parse_nmap(stdout: str) -> list[dict[str, Any]]:
     return out
 
 
-def _tcp_connect_scan(target: str, ports: list[int]) -> dict[str, Any]:
+def _tcp_connect_scan(address: str, ports: list[int]) -> dict[str, Any]:
     open_ports = []
     for p in ports:
-        if _tcp_open(target, p):
+        if _tcp_open(address, p):
             open_ports.append({"port": p, "state": "open", "service": _guess_service(p), "version": ""})
-    return {"target": target, "open_ports": open_ports, "raw_available": False, "note": None}
+    return {"open_ports": open_ports, "raw_available": False, "note": None}
 
 
 def _tcp_open(host: str, port: int, timeout: float = 1.0) -> bool:
