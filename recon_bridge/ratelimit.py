@@ -37,3 +37,19 @@ class RateLimiter:
                     f"Try again in about {wait:.0f}s."
                 )
             self._events.append(now)
+
+    def wait(self) -> None:
+        """Take the next free moment and sleep until then. The moments are spread
+        evenly, so a long check never sends a burst of requests."""
+        with self._lock:
+            start = time.monotonic()
+            now = start
+            if self._events:
+                start = max(start, self._events[-1] + 60.0 / self.per_minute)
+            if len(self._events) >= self.per_minute:
+                start = max(start, self._events[-self.per_minute] + 60.0)
+            self._events.append(start)
+            while self._events[0] < now - 60.0:
+                self._events.popleft()
+        if start > now:
+            time.sleep(start - now)

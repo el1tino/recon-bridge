@@ -75,7 +75,7 @@ def _now() -> str:
 class Finding:
     """One timestamped observation, attributed to the tool that produced it."""
 
-    category: str  # asset | open-port | web-service | header-gap | note
+    category: str  # asset | open-port | web-service | header-gap | exposure | note
     target: str
     title: str
     source_tool: str
@@ -106,6 +106,7 @@ _STEPS = {
     "dns_lookup": ("discovery", "DNS lookup for {}"),
     "port_scan": ("enumeration", "Port scan {}"),
     "http_fingerprint": ("enumeration", "Fingerprint {}"),
+    "check_exposure": ("enumeration", "Exposure check of {}"),
 }
 
 
@@ -122,6 +123,8 @@ class Engagement:
         self.assets: dict[str, dict[str, Any]] = {}
         self.findings: list[Finding] = []
         self.tasks: list[Task] = []
+        # The exposure check of each domain, so it can stop and go on later.
+        self.exposure: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
 
     # ---- persistence ---------------------------------------------------
@@ -138,6 +141,7 @@ class Engagement:
             eng.assets = data.get("assets", {})
             eng.findings = [Finding(**f) for f in data.get("findings", [])]
             eng.tasks = [Task(**t) for t in data.get("tasks", [])]
+            eng.exposure = data.get("exposure", {})
         except (ValueError, TypeError, AttributeError) as exc:
             # Start again, but keep the damaged file and say that it happened.
             # Otherwise lost results would look like no results.
@@ -157,6 +161,7 @@ class Engagement:
                 "assets": self.assets,
                 "findings": [asdict(f) for f in self.findings],
                 "tasks": [asdict(t) for t in self.tasks],
+                "exposure": self.exposure,
             }
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
@@ -313,6 +318,30 @@ class Engagement:
             )
             self.save()
 
+    def record_exposure(self, domain: str, findings: list[dict[str, Any]], problem: str = "") -> None:
+        """Record a finished exposure check. It replaces the earlier one, so a
+        problem that is gone does not stay in the list."""
+        with self._lock:
+            self.findings = [
+                f for f in self.findings
+                if f.category != "exposure" or f.detail.get("checked_domain") != domain
+            ]
+            for found in findings:
+                kind = f": {found['type']}" if "type" in found else ""
+                ending = f", ends with {found['ends_with']}" if "ends_with" in found else ""
+                self.add_finding(
+                    category="exposure", target=found["host"],
+                    title=f"{found['what']}{kind}{ending} ({found['place']})",
+                    source_tool="check_exposure",
+                    detail={"checked_domain": domain, **found},
+                )
+            self._log_step(
+                "check_exposure", domain,
+                status="could_not_check" if problem else "done",
+                detail=problem or f"{len(findings)} thing(s) visible from outside",
+            )
+            self.save()
+
     # ---- the PTT engine: suggest the next in-scope recon steps --------
 
     def suggest_next_steps(self, scope: Scope) -> list[dict[str, str]]:
@@ -427,7 +456,7 @@ class Engagement:
 
             lines.append("## Findings")
             lines.append("")
-            notable = [f for f in self.findings if f.severity != "info"]
+            notable = [f for f in self.findings if f.severity != "info" or f.category == "exposure"]
             if notable:
                 lines.append("| Severity | Target | Finding | Tool |")
                 lines.append("| --- | --- | --- | --- |")

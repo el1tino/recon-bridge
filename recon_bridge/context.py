@@ -19,7 +19,10 @@ from .engagement import Engagement
 from .lookup import Addresses, lookup_addresses
 from .ownership import Ownership, OwnershipError
 from .ratelimit import RateLimiter, RateLimitError
-from .scope import Scope, ScopeError
+from .scope import Scope, ScopeError, spelled
+
+# The most requests that one report sends to one host.
+REQUESTS_PER_HOST = 40
 
 
 class ToolRefused(Exception):
@@ -42,7 +45,8 @@ class Context:
         # The engagement task tree (PTT): recon tools feed it, operator tools read it.
         self.engagement = engagement
         self.ownership = Ownership(config.ownership_path)
-        self._needs_proof = False
+        # Only set for a report: how many requests each host already got.
+        self._report_requests: dict[str, int] | None = None
 
     @classmethod
     def bootstrap(cls) -> Context:
@@ -53,13 +57,23 @@ class Context:
         engagement = Engagement.load(config.engagement_path)
         return cls(config, scope, audit, limiter, engagement)
 
-    def for_report(self) -> Context:
-        """The same context with one more lock: the guard also refuses every
-        target without a valid proof of ownership. The report uses only this one,
-        so no check can forget to ask."""
+    def for_report(self, requests: dict[str, int] | None = None) -> Context:
+        """The same context with the extra locks of the report. The report uses
+        only this one, so no check can forget them:
+
+        * a target without a valid proof of ownership is refused;
+        * a host gets at most ``REQUESTS_PER_HOST`` requests, redirects included;
+        * the guard waits for its turn, so the requests are spread out.
+
+        ``requests`` is the count for each host so far. The guard updates it, so
+        a report that stops and goes on later can keep counting.
+        """
         locked = copy.copy(self)
-        locked._needs_proof = True
+        locked._report_requests = {} if requests is None else requests
         return locked
+
+    def requests_left(self, host: str) -> int:
+        return REQUESTS_PER_HOST - (self._report_requests or {}).get(spelled(host), 0)
 
     def refuse(
         self, *, tool: str, target: str, reason: str, arguments: dict[str, Any] | None = None
@@ -103,14 +117,25 @@ class Context:
             self.scope.enforce(target)
             for port in ports:
                 self.scope.enforce(target, port)
-            if self._needs_proof:
+            contacts_target = resolve and not dns_only
+            if self._report_requests is None:
+                self.limiter.check()
+            else:
                 self.ownership.require(target)
-            self.limiter.check()
+                if contacts_target and self.requests_left(target) <= 0:
+                    raise RateLimitError(
+                        f"'{target}' already got {REQUESTS_PER_HOST} requests, "
+                        f"the most that a report sends to one host."
+                    )
+                self.limiter.wait()
             if resolve:
                 addresses = lookup_addresses(target)
                 self.scope.enforce_resolved(target, addresses.found)
                 if not dns_only:
                     self.scope.enforce_aliases(target, addresses.aliases)
+            if self._report_requests is not None and contacts_target and addresses.found:
+                name = spelled(target)
+                self._report_requests[name] = self._report_requests.get(name, 0) + 1
         except (ScopeError, OwnershipError, RateLimitError) as exc:
             raise self.refuse(
                 tool=tool, target=target, arguments=arguments, reason=str(exc)

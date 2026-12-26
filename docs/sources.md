@@ -29,8 +29,8 @@ close to it. **None**: no source mentions it.
 
 1. **Three checks have no support:** names that point to nothing, expired
    certificates and missing security headers. They can matter for other reasons,
-   but this report could not name a source for them. The suggestion is to leave
-   them out. `http_fingerprint` still shows missing security headers.
+   but this report could not name a source for them, so it leaves them out.
+   `http_fingerprint` still shows missing security headers.
 2. **An ordinary login page is not a problem by itself.** It should never be more
    than "Good to know".
 3. **One check could be added.** The FBI also warns about "detailed stack traces",

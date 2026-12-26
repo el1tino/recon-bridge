@@ -17,6 +17,8 @@ never sent.
 from __future__ import annotations
 
 import logging
+import ssl
+import time
 from dataclasses import dataclass, field
 
 import httpx
@@ -33,6 +35,7 @@ TIMEOUT_SECONDS = 15.0
 # Enough to read a page title. The rest of the page is never downloaded.
 MAX_BODY_BYTES = 64 * 1024
 
+_NO_CERTIFICATES = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 _REDIRECT_CODES = {301, 302, 303, 307, 308}
 
 
@@ -56,11 +59,23 @@ class Page:
     problem: str | None = None
     # True when the name has no address, so there is no server to ask.
     no_server: bool = False
+    # True when a server answered, but its certificate is not trusted.
+    bad_certificate: bool = False
+    # True when there was more text than was read.
+    cut_off: bool = False
 
 
-def fetch(ctx: Context, *, tool: str, url: str, stay_on_host: bool = False) -> Page | None:
+def fetch(
+    ctx: Context,
+    *,
+    tool: str,
+    url: str,
+    stay_on_host: bool = False,
+    max_bytes: int = MAX_BODY_BYTES,
+) -> Page | None:
     """GET ``url`` and follow redirects while they stay in scope. With
-    ``stay_on_host`` a redirect to any other host is not followed either.
+    ``stay_on_host`` a redirect to any other host is not followed either. No
+    more than ``max_bytes`` of the page is kept.
 
     Raises ToolRefused if the first address is refused. Returns None in dry-run
     mode, after the checks and before any request.
@@ -74,7 +89,7 @@ def fetch(ctx: Context, *, tool: str, url: str, stay_on_host: bool = False) -> P
     steps: list[str] = []
     while True:
         try:
-            answer, following = _one_step(ctx, tool, current, len(steps) + 1)
+            answer, following = _one_step(ctx, tool, current, len(steps) + 1, max_bytes)
         except ToolRefused as exc:
             if page is None:
                 raise
@@ -105,7 +120,7 @@ def shown(url: httpx.URL) -> str:
 
 
 def _one_step(
-    ctx: Context, tool: str, url: httpx.URL, step: int
+    ctx: Context, tool: str, url: httpx.URL, step: int, max_bytes: int
 ) -> tuple[Page | None, httpx.URL | None]:
     """Check one address, request it, and return the page and where it points next."""
     host = url.raw_host.decode("ascii")
@@ -131,27 +146,40 @@ def _one_step(
             return page, None
 
         try:
-            following = _request(url, record.addresses.found, page)
+            following = _request(url, record.addresses.found, page, max_bytes)
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             page.problem = str(exc)[:200] or type(exc).__name__
+            page.bad_certificate = _is_certificate_problem(exc)
             record.complete({"reachable": False})
             return page, None
         record.complete({"status": page.status})
         return page, following
 
 
-def _request(url: httpx.URL, addresses: list[str], page: Page) -> httpx.URL | None:
+def _is_certificate_problem(exc: BaseException | None) -> bool:
+    while exc is not None:
+        if isinstance(exc, ssl.SSLCertVerificationError):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _request(
+    url: httpx.URL, addresses: list[str], page: Page, max_bytes: int
+) -> httpx.URL | None:
     """Fill ``page`` from the first checked address that accepts a connection."""
     for position, address in enumerate(addresses, start=1):
         try:
-            return _request_address(url, address, page)
+            return _request_address(url, address, page, max_bytes)
         except (httpx.ConnectError, httpx.ConnectTimeout):
             if position == len(addresses):
                 raise
     return None
 
 
-def _request_address(url: httpx.URL, address: str, page: Page) -> httpx.URL | None:
+def _request_address(
+    url: httpx.URL, address: str, page: Page, max_bytes: int
+) -> httpx.URL | None:
     host = url.raw_host.decode("ascii")
     # A new client for every step, so no cookie travels from one host to another.
     with (
@@ -159,7 +187,8 @@ def _request_address(url: httpx.URL, address: str, page: Page) -> httpx.URL | No
             follow_redirects=False,
             trust_env=False,
             timeout=TIMEOUT_SECONDS,
-            verify=httpx.create_ssl_context(),
+            # Plain http needs no certificates. This empty list trusts nobody.
+            verify=httpx.create_ssl_context() if url.scheme == "https" else _NO_CERTIFICATES,
         ) as client,
         client.stream(
             "GET",
@@ -176,9 +205,13 @@ def _request_address(url: httpx.URL, address: str, page: Page) -> httpx.URL | No
             return url.join(location)
 
         body = b""
+        deadline = time.monotonic() + TIMEOUT_SECONDS
         for chunk in response.iter_bytes():
             body += chunk
-            if len(body) >= MAX_BODY_BYTES:
+            if len(body) > max_bytes:
+                page.cut_off = True
                 break
-        page.text = body[:MAX_BODY_BYTES].decode(response.encoding or "utf-8", errors="replace")
+            if time.monotonic() > deadline:
+                raise httpx.ReadTimeout("The answer took too long.")
+        page.text = body[:max_bytes].decode(response.encoding or "utf-8", errors="replace")
         return None

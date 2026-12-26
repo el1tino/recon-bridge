@@ -119,6 +119,20 @@ async def prove_ownership(domain: str, method: Literal["dns", "file"] = "dns") -
     return await _run_tool("prove_ownership", domain=domain, method=method)
 
 
+async def check_exposure(domain: str, start_again: bool = False) -> str:
+    """Look at what a stranger can see of a domain from outside: forgotten systems,
+    keys in JavaScript files, admin and login pages, API documentation, private
+    files and software versions. It only reads public pages, slowly, at most 40
+    requests for each host, and it needs proof of ownership (prove_ownership).
+    One call works for about 40 seconds. While the status is 'working', call it
+    again to go on.
+
+    domain: domain name, e.g. acme.example.
+    start_again: forget the earlier check and start a new one.
+    """
+    return await _run_tool("check_exposure", domain=domain, start_again=start_again)
+
+
 async def explain_scope() -> str:
     """Explain what this engagement authorizes: allowed hosts/CIDRs, the port
     allowlist, and the expiry. Performs no network action."""
@@ -165,6 +179,7 @@ def build_server() -> MCPServer:
     server.add_tool(port_scan)
     server.add_tool(http_fingerprint)
     server.add_tool(prove_ownership)
+    server.add_tool(check_exposure)
     server.add_tool(explain_scope)
     server.add_tool(engagement_status)
     server.add_tool(next_steps)

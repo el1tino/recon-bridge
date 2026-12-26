@@ -55,8 +55,8 @@ Three ideas do most of the work:
 | `port_scan` | TCP port/service scan — `nmap -sV` when installed, else a built-in Python TCP-connect scan | Active |
 | `http_fingerprint` | A GET to an in-scope URL, following redirects only inside the scope: status, server banner, title, security-header posture, redirects | Low |
 
-`prove_ownership` is a lock for the exposure report that comes next. See
-[Proof of ownership](#proof-of-ownership).
+`prove_ownership` and `check_exposure` belong together. See
+[Proof of ownership](#proof-of-ownership) and [Exposure check](#exposure-check).
 
 Every recon result has an `outcome`: `found`, `nothing_found` or
 `could_not_check`. The last two are never mixed up. If a lookup fails or a
@@ -143,8 +143,7 @@ already does this): both can name real targets.
 
 ## Proof of ownership
 
-The exposure report (not built yet) will run only for a domain that you have
-proved you control. This is an extra lock. You still need the scope file.
+The exposure check runs only for a domain that you have proved you control. This is an extra lock. You still need the scope file.
 
 1. Call `prove_ownership` with your domain. It returns a code and sends nothing.
 2. Put the code in one of two places:
@@ -165,6 +164,45 @@ or that file. The DNS check trusts the name server that your computer uses.
 
 The other tools do not ask for proof, because you may use them with written
 permission for systems that are not yours.
+
+---
+
+## Exposure check
+
+`check_exposure` shows what a stranger can see of your company from outside. It
+only looks. It sends no forms, tries no passwords, tests no keys and scans no
+ports.
+
+| It looks for | How |
+|---|---|
+| Forgotten systems | Host names from public certificate logs with a word such as `old`, `test`, `staging`, `partner`, `vpn` or `admin`, that still answer |
+| Leaked secrets | Text that looks like a key or password, in the home page and in up to 5 JavaScript files that it loads |
+| Open doors | Login pages, admin pages and API documentation, at a short fixed list of addresses |
+| Private files | A short fixed list, such as `/.env` and `/.git/HEAD` |
+| Too much information | Software versions in the answer of the home page, and pages with server details |
+
+The full list of addresses is `LOOKS` in
+[exposure.py](recon_bridge/exposure.py). It never grows while the tool runs.
+
+**It is slow on purpose.** It sends plain GET requests, spread out at the speed in
+`RECON_BRIDGE_RATE_PER_MIN` (30 a minute by default), and at most 40 to one host.
+Ten hosts take about ten minutes. One call works for about 40 seconds, and the
+next call goes on where it stopped. The work is saved, also when you restart.
+
+**What it keeps.** Never a secret: only its type, its place, and the last four
+characters if it has 16 or more. Never the content of a private file.
+
+**What it can get wrong**
+
+- It checks for sites that answer "OK" to every address, and does not count those
+  answers.
+- "May be a secret" means just that. Look at it yourself.
+- It misses login pages that are built by JavaScript, files at other addresses,
+  and anything that is not in its list. If it finds nothing, that does not mean
+  there is nothing to find.
+- `could_not_check` lists every part that did not work. Read it.
+
+It does not sort the findings or explain how to fix them yet.
 
 ---
 
@@ -312,8 +350,8 @@ every push.
 
 ## Roadmap ideas
 
-- Next: an exposure report that shows what is visible from outside.
-  It will need proof of ownership.
+- Next: a readable report of the exposure check, sorted, with a source and a fix
+  for each finding.
   [docs/sources.md](docs/sources.md) lists the planned checks and what public
   warnings really say about each one
 - TLS/certificate inspection tool, feeding findings into the same tree
