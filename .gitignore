@@ -8,9 +8,12 @@ scope.yml
 .env
 
 # Engagement state and generated reports name real targets — keep them private.
-engagement.json
-engagement.json.tmp
+engagement.json*
 recon-report.md
+
+# Working notes and personal settings stay on this machine.
+BRIEF.local.md
+.claude/settings.local.json
 
 # Python
 __pycache__/
