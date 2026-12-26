@@ -227,13 +227,16 @@ class Engagement:
             )
             self.save()
 
-    def record_http(self, host: str, result: dict[str, Any]) -> None:
+    def record_http(self, host: str, result: dict[str, Any], seen_on: str | None = None) -> None:
+        """Record a web check of ``host``. After a redirect, ``seen_on`` is the
+        host that really answered, and the findings belong to that one."""
+        seen_on = seen_on or host
         with self._lock:
-            asset = self._asset(host)
-            asset["fingerprinted"] = True
+            for name in (host, seen_on):
+                self._asset(name)["fingerprinted"] = True
             if result.get("reachable"):
                 self.add_finding(
-                    category="web-service", target=host,
+                    category="web-service", target=seen_on,
                     title=f"HTTP service ({result.get('final_status')})",
                     source_tool="http_fingerprint",
                     detail={
@@ -246,7 +249,7 @@ class Engagement:
                 if missing:
                     sev = "medium" if len(missing) >= 3 else "low"
                     self.add_finding(
-                        category="header-gap", target=host,
+                        category="header-gap", target=seen_on,
                         title=f"{len(missing)} security header(s) missing",
                         source_tool="http_fingerprint", severity=sev,
                         detail={"missing": missing},

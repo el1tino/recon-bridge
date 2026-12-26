@@ -11,21 +11,20 @@ from typing import Any
 import dns.resolver
 
 from ..context import Context
-from .common import resolve_ips
 
 _RECORD_TYPES = ["A", "AAAA", "MX", "NS", "TXT", "CNAME", "SOA"]
 
 
 def dns_lookup(ctx: Context, host: str, record_types: list[str] | None = None) -> dict[str, Any]:
     types = record_types or _RECORD_TYPES
-    ips = resolve_ips(host)
 
     with ctx.guard(
         tool="dns_lookup",
         target=host,
         arguments={"host": host, "record_types": types},
-        resolved_ips=ips,
+        resolve=True,
     ) as record:
+        ips = record.addresses.found
         if ctx.config.dry_run:
             record.complete({"dry_run": True})
             return {"host": host, "dry_run": True, "records": {}}

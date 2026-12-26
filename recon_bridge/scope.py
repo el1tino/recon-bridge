@@ -45,6 +45,8 @@ import yaml
 # Ranges we refuse by default. An allow rule whose CIDR falls inside one of
 # these opts that specific range back in (useful for authorized internal work).
 _DEFAULT_DENY_NETS = [
+    ipaddress.ip_network("0.0.0.0/8"),        # "this computer"; reaches localhost
+    ipaddress.ip_network("::/128"),
     ipaddress.ip_network("127.0.0.0/8"),      # loopback
     ipaddress.ip_network("::1/128"),
     ipaddress.ip_network("169.254.0.0/16"),   # link-local / cloud metadata
@@ -52,8 +54,19 @@ _DEFAULT_DENY_NETS = [
     ipaddress.ip_network("10.0.0.0/8"),       # RFC1918 private
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),    # shared provider space, some cloud metadata
     ipaddress.ip_network("fc00::/7"),         # unique local
 ]
+
+
+def _parse_ip(text: str) -> ipaddress._BaseAddress | None:
+    """Parse an address, or return None. An IPv4 address that is written as IPv6
+    (``::ffff:10.0.0.5``) comes back as IPv4, so the IPv4 rules apply to it."""
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    return getattr(ip, "ipv4_mapped", None) or ip
 
 
 class ScopeError(Exception):
@@ -169,11 +182,7 @@ class Scope:
                 f"Update the scope file's authorization before continuing."
             )
 
-        ip_literal: ipaddress._BaseAddress | None = None
-        try:
-            ip_literal = ipaddress.ip_address(target)
-        except ValueError:
-            ip_literal = None
+        ip_literal = _parse_ip(target)
 
         # Deny rules first — they always win.
         ips_to_check = [ip_literal] if ip_literal is not None else []
@@ -206,12 +215,7 @@ class Scope:
         used to reach a denied or protected IP.
         """
         self.enforce(target, port)
-        parsed = []
-        for raw in resolved_ips:
-            try:
-                parsed.append(ipaddress.ip_address(raw))
-            except ValueError:
-                continue
+        parsed = [ip for ip in map(_parse_ip, resolved_ips) if ip is not None]
         reason = self._denied(target, parsed)
         if reason:
             raise ScopeError(f"Target '{target}' resolves to a refused address: {reason}.")

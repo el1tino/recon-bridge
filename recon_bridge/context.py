@@ -9,11 +9,12 @@ manager does it automatically). This is the only seam a new tool needs to learn.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from .audit import AuditLog
 from .config import Config
 from .engagement import Engagement
+from .lookup import Addresses, lookup_addresses
 from .ratelimit import RateLimiter, RateLimitError
 from .scope import Scope, ScopeError
 
@@ -47,6 +48,15 @@ class Context:
         engagement = Engagement.load(config.engagement_path)
         return cls(config, scope, audit, limiter, engagement)
 
+    def refuse(
+        self, *, tool: str, target: str, reason: str, arguments: dict[str, Any] | None = None
+    ) -> ToolRefused:
+        """Log a refusal and return the exception for the caller to raise."""
+        self.audit.record(
+            tool=tool, target=target, arguments=arguments or {}, status="refused", detail=reason,
+        )
+        return ToolRefused(reason)
+
     @contextmanager
     def guard(
         self,
@@ -54,41 +64,40 @@ class Context:
         tool: str,
         target: str,
         arguments: dict[str, Any],
-        port: int | None = None,
-        resolved_ips: list[str] | None = None,
+        ports: Iterable[int] = (),
+        resolve: bool = False,
     ) -> Iterator["Record"]:
         """Enforce scope + rate limit, open an audit record, yield it.
+
+        With ``resolve=True`` the guard also looks up the target's addresses,
+        checks each one, and hands them over as ``record.addresses``. A tool
+        must connect to those addresses and never look the name up again, or
+        the check means nothing. If ``record.addresses.found`` is empty there
+        is no checked address, so there is nothing the tool may connect to.
 
         Raises ToolRefused if the target is out of scope or the rate limit is
         hit; both are logged before raising so refusals are auditable too.
         """
-        # Scope first — cheapest and most important.
+        addresses = Addresses()
         try:
-            if resolved_ips is not None:
-                self.scope.enforce_resolved(target, resolved_ips, port)
-            else:
+            # The name first: a refused name is not even looked up.
+            self.scope.enforce(target)
+            for port in ports:
                 self.scope.enforce(target, port)
-        except ScopeError as exc:
-            self.audit.record(
-                tool=tool, target=target, arguments=arguments,
-                status="refused", detail=str(exc),
-            )
-            raise ToolRefused(str(exc)) from exc
-
-        # Then the rate limit.
-        try:
             self.limiter.check()
-        except RateLimitError as exc:
-            self.audit.record(
-                tool=tool, target=target, arguments=arguments,
-                status="refused", detail=str(exc),
-            )
-            raise ToolRefused(str(exc)) from exc
+            if resolve:
+                addresses = lookup_addresses(target)
+                self.scope.enforce_resolved(target, addresses.found)
+        except (ScopeError, RateLimitError) as exc:
+            raise self.refuse(
+                tool=tool, target=target, arguments=arguments, reason=str(exc)
+            ) from exc
 
         entry_id = self.audit.record(
             tool=tool, target=target, arguments=arguments, status="allowed",
         )
         record = Record(self.audit, tool=tool, target=target, arguments=arguments, parent_id=entry_id)
+        record.addresses = addresses
         try:
             yield record
         except Exception as exc:  # noqa: BLE001 — we log then re-raise
@@ -111,6 +120,7 @@ class Record:
         self._target = target
         self._arguments = arguments
         self._parent_id = parent_id
+        self.addresses = Addresses()
         self.completed = False
 
     def complete(self, result_summary: dict[str, Any]) -> None:

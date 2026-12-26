@@ -91,7 +91,8 @@ async def port_scan(
 
 async def http_fingerprint(url: str) -> str:
     """Fetch a single page from an in-scope URL and report status, server banner,
-    page title, security-header posture, and redirect chain. One request, no crawl.
+    page title, security-header posture, and redirect chain. Redirects are followed only
+    while they stay in scope. No crawl.
 
     url: URL or host; scheme optional.
     """

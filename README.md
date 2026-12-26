@@ -29,7 +29,9 @@ Three ideas do most of the work:
    network directly. Each one calls `ctx.guard(...)`, which enforces scope,
    checks the rate limit, and opens an audit record before a single packet
    leaves the host. Get the boundary right once, and every present and future
-   tool inherits it.
+   tool inherits it. Web requests go through one function, `recon_bridge/fetch.py`:
+   it runs every step of a redirect through the guard, connects only to the
+   address the guard checked, and ignores proxy settings on your computer.
 
 3. **A single engagement task tree carries state across phases.** Every recon
    tool feeds one resumable structure — assets, findings, a phased to-do — so
@@ -51,7 +53,7 @@ Three ideas do most of the work:
 | `dns_lookup` | Resolve A/AAAA/MX/NS/TXT/CNAME/SOA for an in-scope host | Passive |
 | `subdomain_enum` | Discover subdomains from Certificate Transparency logs (crt.sh); returns only in-scope names | Passive |
 | `port_scan` | TCP port/service scan — `nmap -sV` when installed, else a built-in Python TCP-connect scan | Active |
-| `http_fingerprint` | One GET to an in-scope URL: status, server banner, title, security-header posture, redirects | Low |
+| `http_fingerprint` | A GET to an in-scope URL, following redirects only inside the scope: status, server banner, title, security-header posture, redirects | Low |
 
 **Engagement controls** — the task-tree operators (inspired by PentestGPT's
 `todo` / `next` / `discuss`); these read and advance local state only and touch
@@ -217,8 +219,10 @@ tail -f logs/audit.jsonl | python -m json.tool   # watch it live
 ## Adding a tool
 
 1. Write `recon_bridge/tools/your_tool.py` as `fn(ctx, **kwargs) -> dict`, and
-   call `ctx.guard(tool=..., target=..., arguments=..., resolved_ips=...)` at the
-   top so it inherits scope + audit + rate limiting.
+   call `ctx.guard(tool=..., target=..., arguments=..., ports=..., resolve=True)`
+   at the top so it inherits scope + audit + rate limiting. Connect only to
+   `record.addresses.found`, never to the name. To read a web page, call
+   `fetch(ctx, tool=..., url=...)` instead; it does all of this for you.
 2. Add one `ToolSpec` entry to `REGISTRY` in `recon_bridge/tools/__init__.py`.
 3. Add a typed wrapper + `server.add_tool(...)` in `server.py`.
 

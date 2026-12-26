@@ -11,9 +11,8 @@ from __future__ import annotations
 import socket
 from typing import Any
 
-from ..context import Context, ToolRefused
-from ..scope import ScopeError
-from .common import have_binary, resolve_ips, run_cmd
+from ..context import Context
+from .common import have_binary, run_cmd
 
 # A small, sensible default set for the fallback scanner.
 _COMMON_PORTS = [
@@ -29,7 +28,6 @@ def port_scan(
     ports: list[int] | None = None,
     service_detection: bool = True,
 ) -> dict[str, Any]:
-    ips = resolve_ips(target) if not _is_ip(target) else [target]
     scan_ports = ports or _COMMON_PORTS
 
     # Enforce scope on the target and each requested port up front. If a
@@ -39,15 +37,9 @@ def port_scan(
         tool="port_scan",
         target=target,
         arguments={"ports": scan_ports, "service_detection": service_detection},
-        resolved_ips=ips,
+        ports=scan_ports,
+        resolve=True,
     ) as record:
-        # Per-port scope check (guard already checked the target).
-        for p in scan_ports:
-            try:
-                ctx.scope.enforce(target, port=p)
-            except ScopeError as exc:
-                raise ToolRefused(str(exc)) from exc
-
         if ctx.config.dry_run:
             record.complete({"dry_run": True, "ports_requested": len(scan_ports)})
             return {"target": target, "dry_run": True, "open_ports": []}
@@ -63,18 +55,6 @@ def port_scan(
         result["engine"] = engine
         ctx.engagement.record_ports(target, result.get("open_ports", []))
         return result
-
-
-def _is_ip(target: str) -> bool:
-    try:
-        socket.inet_pton(socket.AF_INET, target)
-        return True
-    except OSError:
-        try:
-            socket.inet_pton(socket.AF_INET6, target)
-            return True
-        except OSError:
-            return False
 
 
 def _nmap_scan(target: str, ports: list[int], service_detection: bool) -> dict[str, Any]:

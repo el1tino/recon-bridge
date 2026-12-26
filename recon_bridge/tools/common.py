@@ -1,12 +1,10 @@
-"""Shared helpers for tools: binary detection, bounded subprocess, DNS resolve."""
+"""Shared helpers for tools: binary detection and bounded subprocess."""
 
 from __future__ import annotations
 
 import shutil
 import subprocess
 from dataclasses import dataclass
-
-import dns.resolver
 
 
 def have_binary(name: str) -> bool:
@@ -52,21 +50,3 @@ def run_cmd(args: list[str], timeout: int = 120) -> CmdResult:
         )
     except FileNotFoundError:
         return CmdResult(ok=False, returncode=-1, stdout="", stderr="binary not found")
-
-
-def resolve_ips(host: str, timeout: float = 5.0) -> list[str]:
-    """Resolve A and AAAA records for a host. Returns [] on failure.
-
-    Used both for enrichment and, crucially, so scope enforcement can validate
-    the addresses a hostname actually points to.
-    """
-    ips: list[str] = []
-    resolver = dns.resolver.Resolver()
-    resolver.lifetime = timeout
-    for rtype in ("A", "AAAA"):
-        try:
-            answers = resolver.resolve(host, rtype)
-            ips.extend(str(a) for a in answers)
-        except Exception:  # noqa: BLE001 — absence of a record is normal
-            continue
-    return ips
