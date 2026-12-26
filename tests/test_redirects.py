@@ -348,3 +348,17 @@ def test_https_with_a_certificate_for_another_name_is_not_accepted(bench, https_
     assert result["reachable"] is False
     assert "certificate" in result["error"].lower()
     assert https_app.requests == []
+
+
+def test_the_web_library_does_not_print_full_addresses(bench, web, caplog):
+    # A query can hold a token. The audit log leaves it out, so this must too.
+    site = web("127.0.0.1")
+    site.page("/")
+
+    with caplog.at_level("INFO"):
+        http_fingerprint(
+            bench('expires: "2099-01-01"\nallow:\n  cidrs: [127.0.0.1/32]\n').ctx,
+            f"http://127.0.0.1:{site.port}/?token=made-up",
+        )
+
+    assert "made-up" not in caplog.text

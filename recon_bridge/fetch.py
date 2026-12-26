@@ -23,6 +23,9 @@ import httpx
 from . import __version__
 from .context import Context, ToolRefused
 
+# httpx prints every full address, with any token in it. We have the audit log.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
 USER_AGENT = f"recon-bridge/{__version__} (authorized assessment)"
 MAX_REDIRECTS = 10
 TIMEOUT_SECONDS = 15.0
