@@ -54,6 +54,7 @@ def port_scan(
         ports=scan_ports,
         resolve=True,
     ) as record:
+        target = record.target
         if ctx.config.dry_run:
             record.complete({"dry_run": True, "ports_requested": len(scan_ports)})
             return {"target": target, "dry_run": True, "open_ports": []}

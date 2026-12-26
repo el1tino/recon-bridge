@@ -106,6 +106,14 @@ def find_leaks(text: str) -> list[Leak]:
     return list(found.values())
 
 
+def without_keys(text: str) -> str:
+    """The text with every known kind of key taken out. For addresses and headers,
+    which are written down as they are."""
+    for _kind, pattern in _KNOWN:
+        text = pattern.sub(lambda match: match[0].replace(match[1], "<removed>"), text)
+    return text
+
+
 def _ending(secret: str) -> str | None:
     return secret[-4:] if len(secret) >= _LONG else None
 

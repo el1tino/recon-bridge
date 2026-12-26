@@ -237,7 +237,7 @@ REGISTRY: list[ToolSpec] = [
         name="export_report",
         description=(
             "Render the engagement task tree as a Markdown recon report and write "
-            "it to disk (default ./recon-report.md). Only a .md file inside the working folder."
+            "it to disk (default ./recon-report.md). For more than one: reports/recon-report-<name>.md."
         ),
         fn=export_report,
         parameters={

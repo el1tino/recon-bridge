@@ -36,6 +36,16 @@ class Addresses:
         return "the name has no address"
 
 
+def why_failed(exc: dns.exception.DNSException) -> str:
+    """Our own words. The text of the library names the name server that you use,
+    and a report is made to be shared."""
+    if isinstance(exc, dns.exception.Timeout):
+        return "the name server did not answer in time"
+    if isinstance(exc, dns.resolver.NoNameservers):
+        return "the name server gave an error"
+    return f"the lookup did not work ({type(exc).__name__})"
+
+
 def lookup_addresses(host: str, timeout: float = 5.0) -> Addresses:
     """Look up the A and AAAA records of ``host``. An IP address is its own answer."""
     try:
@@ -57,7 +67,7 @@ def lookup_addresses(host: str, timeout: float = 5.0) -> Addresses:
             result.exists = False
             replies = list(exc.kwargs["responses"].values())
         except dns.exception.DNSException as exc:
-            result.problems.append(f"{rtype}: {exc}")
+            result.problems.append(f"{rtype}: {why_failed(exc)}")
             continue
         for reply in replies:
             for alias in _aliases(reply):
@@ -91,7 +101,7 @@ def lookup_text(name: str, timeout: float = 5.0) -> Text:
     except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
         return Text()
     except dns.exception.DNSException as exc:
-        return Text(problem=str(exc) or type(exc).__name__)
+        return Text(problem=why_failed(exc))
     if answer.chaining_result.cnames:
         return Text(alias=True)
     # A long record comes in parts that belong together.

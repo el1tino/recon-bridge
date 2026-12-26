@@ -103,6 +103,9 @@ class Context:
         the check means nothing. If ``record.addresses.found`` is empty there
         is no checked address, so there is nothing the tool may connect to.
 
+        The name is checked in one spelling, ``record.target``. A tool must use
+        that one too: another way to write it can be another host.
+
         A name can point to another company's service. The guard refuses that
         unless the scope file lists the exact host. A tool that only asks DNS
         and never contacts the target passes ``dns_only=True`` to get past this.
@@ -112,9 +115,12 @@ class Context:
         are logged before raising so refusals are auditable too.
         """
         addresses = Addresses()
+        target = spelled(target)
         try:
             # The name first: a refused name is not even looked up.
             self.scope.enforce(target)
+            if resolve and target.startswith("*"):
+                raise ScopeError(f"'{target}' is not one host. A star is only for the scope file.")
             for port in ports:
                 self.scope.enforce(target, port)
             contacts_target = resolve and not dns_only
@@ -134,8 +140,7 @@ class Context:
                 if not dns_only:
                     self.scope.enforce_aliases(target, addresses.aliases)
             if self._report_requests is not None and contacts_target and addresses.found:
-                name = spelled(target)
-                self._report_requests[name] = self._report_requests.get(name, 0) + 1
+                self._report_requests[target] = self._report_requests.get(target, 0) + 1
         except (ScopeError, OwnershipError, RateLimitError) as exc:
             raise self.refuse(
                 tool=tool, target=target, arguments=arguments, reason=str(exc)
@@ -149,9 +154,10 @@ class Context:
         try:
             yield record
         except Exception as exc:
+            # Only the kind of error: its text can hold a part of the page.
             self.audit.record(
                 tool=tool, target=target, arguments=arguments,
-                status="error", detail=repr(exc),
+                status="error", detail=type(exc).__name__,
             )
             raise
         if not record.completed:
@@ -164,7 +170,7 @@ class Record:
     def __init__(self, audit: AuditLog, *, tool: str, target: str, arguments: dict, parent_id: str):
         self._audit = audit
         self._tool = tool
-        self._target = target
+        self.target = target
         self._arguments = arguments
         self._parent_id = parent_id
         self.addresses = Addresses()
@@ -175,7 +181,7 @@ class Record:
             return
         self.completed = True
         self._audit.record(
-            tool=self._tool, target=self._target, arguments=self._arguments,
+            tool=self._tool, target=self.target, arguments=self._arguments,
             status="completed", detail=f"parent={self._parent_id}",
             result_summary=result_summary,
         )

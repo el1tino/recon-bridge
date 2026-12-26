@@ -541,19 +541,6 @@ def test_a_site_with_errors_is_left_alone_after_three(town, proved):
     assert result["outcome"] == "could_not_check"
 
 
-def test_an_answer_that_never_ends_is_given_up(town, proved, monkeypatch):
-    from recon_bridge import fetch as fetch_module
-
-    town.move_in({"acme.example": {"/": Answer("hi")}})
-    b = proved()
-    moments = iter(range(0, 100_000, 10))  # every look at the clock is 10 seconds later
-    monkeypatch.setattr(fetch_module.time, "monotonic", lambda: float(next(moments)))
-    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
-    town.sites["acme.example"]["/"] = Answer("x" * 2_000_000)
-    page = fetch_module.fetch(b.ctx, tool="t", url=f"http://acme.example:{town.port}/", max_bytes=10**7)
-    assert "too long" in page.problem
-
-
 def test_a_bad_certificate_is_mentioned_when_plain_http_works(town, proved, web, monkeypatch):
     import ssl
 

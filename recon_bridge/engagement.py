@@ -51,16 +51,20 @@ _WEB_PORTS = (443, 80, 8443, 8080, 8000, 8888)
 
 
 _MARKDOWN = re.compile(r"([\\`*_|~])")
+# Many programs also make a link of "www.x.example" and "name@x.example".
+_LINK_START = re.compile(r"www(?=\.)|@", re.IGNORECASE)
 
 
-def plain(text: Any) -> str:
+def plain(text: Any, *, our_host: bool = False) -> str:
     """Make text safe to show in the report: one line, not too long, and with no
-    working Markdown or HTML. Much of it comes from the target."""
+    working Markdown or HTML. Much of it comes from the target. ``our_host`` is for
+    a host name that the guard checked, so that it can be copied."""
     line = " ".join(str(text).split())
     if len(line) > 300:
         line = line[:300] + "…"
     line = html.escape(line, quote=False).replace("[", "&#91;").replace("]", "&#93;")
-    line = line.replace("://", ":\u200b//")  # no automatic links
+    if not our_host:  # no automatic links
+        line = _LINK_START.sub("\\g<0>\u200b", line).replace("://", ":\u200b//")
     return _MARKDOWN.sub(r"\\\1", line)
 
 
@@ -453,7 +457,8 @@ class Engagement:
                     ports = ", ".join(str(p) for p in info.get("ports") or []) or "—"
                     fp = "yes" if info.get("fingerprinted") else "no"
                     alias = plain(" → ".join(info.get("points_to") or [])) or "—"
-                    lines.append(f"| {plain(host)} | {alias} | {plain(ips)} | {ports} | {fp} |")
+                    name = plain(host, our_host=True)
+                    lines.append(f"| {name} | {alias} | {plain(ips)} | {ports} | {fp} |")
             else:
                 lines.append("_No assets recorded yet._")
             lines.append("")

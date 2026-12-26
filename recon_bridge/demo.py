@@ -47,8 +47,9 @@ allow:
 """
 
 
-class LeavesThisComputer(RuntimeError):
-    """The demo tried to reach another computer, so it was stopped."""
+class LeavesThisComputer(BaseException):
+    """The demo tried to reach another computer. Not an ordinary ``Exception``, so
+    no code can take it for a failed request and go on."""
 
 
 def stay_on_this_computer() -> None:

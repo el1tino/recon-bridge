@@ -25,8 +25,10 @@ import datetime as _dt
 import hashlib
 import re
 import secrets
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -36,7 +38,7 @@ from . import rules
 from .changes import compare, to_compare_with
 from .context import REQUESTS_PER_HOST, Context, ToolRefused
 from .fetch import Page, fetch
-from .leaks import find_leaks
+from .leaks import find_leaks, without_keys
 from .outcome import COULD_NOT_CHECK, gap, outcome
 from .tools.subdomain_enum import subdomain_enum
 
@@ -139,7 +141,9 @@ LOOKS: dict[str, Look] = {
     ),
     "/.svn/wc.db": _private("A source control database", _file(r"\ASQLite format 3\x00")),
     "/.env": _private(
-        "A settings file", _file(r"\A(?:\s*#.*\n|\s*\n)*(?:export )?[A-Za-z][A-Za-z0-9_]*=[^\n]*(?:\n|\Z)")
+        "A settings file",
+        # Empty lines and comments, then a setting. Each line can match in one way only.
+        _file(r"\A(?:[^\S\n]*(?:#[^\n]*)?\n)*(?:export )?[A-Za-z][A-Za-z0-9_]*=[^\n]*(?:\n|\Z)"),
     ),
     "/.aws/credentials": _private("A file with cloud keys", _file(r"^\s*aws_access_key_id\s*=")),
     "/.htpasswd": _private(
@@ -252,7 +256,8 @@ def _add_finding(
         **{key: value for key, value in more.items() if value is not None},
     }
     if "from_website" in finding:
-        text = "".join(c if c.isprintable() else " " for c in finding["from_website"])
+        text = without_keys(finding["from_website"])
+        text = "".join(c if c.isprintable() else " " for c in text)
         finding["from_website"] = " ".join(text.split())[:100]
     known = {(f["kind"], f.get("type"), f["place"], f.get("ends_with")) for f in state["findings"]}
     if (kind, finding.get("type"), finding["place"], finding.get("ends_with")) not in known:
@@ -275,17 +280,26 @@ def step(ctx: Context, domain: str, state: State) -> None:
         return
     name = waiting[0]
     host = state["hosts"][name]
-    if host["base"] is None:
-        if contacted >= MAX_HOSTS:
-            _add_gap(
-                state, f"{len(waiting)} more host names", f"One check looks at {MAX_HOSTS} hosts at most."
-            )
-            for left in waiting:
-                del state["hosts"][left]
-            return
-        _open_host(ctx, domain, state, name, host)
+    if host["base"] is None and contacted >= MAX_HOSTS:
+        _add_gap(state, f"{len(waiting)} more host names", f"One check looks at {MAX_HOSTS} hosts at most.")
+        for left in waiting:
+            del state["hosts"][left]
         return
-    _one_look(ctx, state, name, host)
+    try:
+        if host["base"] is None:
+            _open_host(ctx, domain, state, name, host)
+        else:
+            _one_look(ctx, state, name, host)
+    except Exception as exc:  # noqa: BLE001
+        # A mistake of ours, on something that this website does. Say so, and go on
+        # with the other hosts. Not the text of the error: it can hold a part of the page.
+        where = traceback.extract_tb(exc.__traceback__)[-1]
+        host["state"] = "partly_checked" if host["next"] else "could_not_check"
+        _add_gap(
+            state, name,
+            f"Something went wrong in recon-bridge itself: {type(exc).__name__} "
+            f"in {Path(where.filename).name}, line {where.lineno}.",
+        )
 
 
 def _collect_hosts(ctx: Context, domain: str, state: State) -> None:
@@ -401,7 +415,7 @@ def _home_page(
             problems.append(page)
         elif page.bad_certificate:
             answered = True
-            problems.append(f"{base}: a server answers, but its certificate is not valid ({page.problem})")
+            problems.append(f"{base}: a server answers. {page.problem}")
         elif page.problem:
             problems.append(f"{base}: {page.problem}")
         else:
@@ -485,7 +499,7 @@ def _read_scripts(ctx: Context, state: State, name: str, host: dict[str, Any], h
     others = 0
     for source in dict.fromkeys(_SCRIPT.findall(home.text)):
         try:
-            url = httpx.URL(home.url).join(source.replace("&amp;", "&")).copy_with(fragment=None)
+            url = home.address.join(source.replace("&amp;", "&")).copy_with(fragment=None)
         except httpx.InvalidURL:
             continue
         if url.scheme not in ("http", "https"):
@@ -520,7 +534,7 @@ def _read_script(ctx: Context, state: State, name: str, host: dict[str, Any], ur
         why = page if isinstance(page, str) else page.problem or ""
         _add_gap(state, f"A JavaScript file of {name}", why)
         return False
-    if url.raw_host.decode("ascii") == name and _in_trouble(state, name, host, page):
+    if page.asked_host == name and _in_trouble(state, name, host, page):
         return False
     if page.status == 200:
         _read_code(state, name, page)

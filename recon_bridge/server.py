@@ -180,7 +180,8 @@ async def record_finding(
 
 async def export_report(path: str | None = None) -> str:
     """Render the engagement task tree as a Markdown recon report on disk
-    (default ./recon-report.md). Only a .md file inside the working folder."""
+    (default ./recon-report.md). For more than one:
+    reports/recon-report-<name>.md."""
     return await _run_tool("export_report", path=path)
 
 

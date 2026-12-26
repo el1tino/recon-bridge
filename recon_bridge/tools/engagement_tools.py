@@ -12,6 +12,7 @@ authorized targets.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,9 @@ def next_steps(ctx: Context) -> dict[str, Any]:
     }
 
 
+_REPORT_NAME = re.compile(r"recon-report[\w.-]*\.md")
+
+
 def record_finding(
     ctx: Context,
     target: str,
@@ -99,16 +103,16 @@ def export_report(ctx: Context, path: str | None = None) -> dict[str, Any]:
 
     Defaults to ./recon-report.md. Returns the path plus a short preview.
 
-    A model picks the path, and it may have read a hostile web page. So the file
-    must be Markdown inside the working folder, and must not replace anything
-    that is not itself a report.
+    A model picks the path, and it may have read a hostile web page. So the name
+    must show that it is a report: a file such as CLAUDE.md would be read as
+    instructions by the next AI. It also never replaces anything but a report.
     """
     markdown = ctx.engagement.report_markdown(ctx.scope.summary())
     out = Path(path or "recon-report.md")
-    if out.suffix != ".md":
+    if out.parent not in (Path("."), Path("reports")) or not _REPORT_NAME.fullmatch(out.name):
         raise ctx.refuse(
             tool="export_report", target=str(out), arguments={"path": path},
-            reason="A report must be a .md file inside the working folder.",
+            reason="Use the name recon-report.md, or reports/recon-report-<name>.md for more than one.",
         )
     write_report(ctx, "export_report", {out: (REPORT_HEADING, markdown)})
     preview = "\n".join(markdown.splitlines()[:20])

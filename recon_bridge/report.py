@@ -193,7 +193,7 @@ def _notes(host: dict[str, Any]) -> str:
 
 
 def to_markdown(report: Report) -> str:
-    out = [f"{MARKDOWN_HEADING}: {plain(report.domain)}", "", f"**{report.summary}**", ""]
+    out = [f"{MARKDOWN_HEADING}: {plain(report.domain, our_host=True)}", "", f"**{report.summary}**", ""]
     out.append(f"- Checked: {period(report.started, report.finished)}")
     if report.engagement:
         out.append(f"- Engagement: {plain(report.engagement)}")
@@ -222,7 +222,8 @@ def to_markdown(report: Report) -> str:
         out += ["| Host | Result | Requests | Notes |", "| --- | --- | --- | --- |"]
         for host in report.hosts:
             state, requests = _STATES[host["state"]], host.get("requests", 0)
-            out.append(f"| {plain(host['host'])} | {state} | {requests} | {plain(_notes(host))} |")
+            shown = plain(host["host"], our_host=True)
+            out.append(f"| {shown} | {state} | {requests} | {plain(_notes(host))} |")
     out += ["", _ORDER, "", f"Made by recon-bridge {__version__}. It only looks at public pages."]
     return "\n".join(out) + "\n"
 

@@ -15,7 +15,7 @@ import httpx
 
 from ..context import Context
 from ..outcome import gap, outcome
-from ..scope import is_host_name
+from ..scope import is_host_name, spelled
 
 _CRT_SH = "https://crt.sh/"
 
@@ -23,7 +23,12 @@ _CRT_SH = "https://crt.sh/"
 def subdomain_enum(ctx: Context, domain: str) -> dict[str, Any]:
     # The search asks crt.sh and sends nothing to the domain itself, so permission
     # for "*.acme.example" is enough to look for names below acme.example.
-    domain = domain.lower().rstrip(".")
+    domain = spelled(domain)
+    if not is_host_name(domain):
+        raise ctx.refuse(
+            tool="subdomain_enum", target=domain, arguments={"domain": domain},
+            reason="Give one domain name, such as acme.example, without https:// or a star.",
+        )
     with ctx.guard(
         tool="subdomain_enum",
         target=domain if ctx.scope.allows(domain) else f"*.{domain}",
@@ -88,7 +93,7 @@ def _query_crtsh(domain: str) -> set[str]:
 
     names: set[str] = set()
     for row in rows:
-        for line in row.get("name_value", "").splitlines():
+        for line in str(row.get("name_value") or "").splitlines():
             line = line.strip().lstrip("*.").lower()
             if not is_host_name(line):
                 continue  # anyone can put text in a public log

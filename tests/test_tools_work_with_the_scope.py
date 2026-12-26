@@ -130,10 +130,10 @@ def test_a_report_can_be_written_again(bench, workdir):
     b = bench(WILDCARD_ONLY)
     export_report(b.ctx)
     export_report(b.ctx)
-    export_report(b.ctx, "client/first.md")
+    export_report(b.ctx, "reports/recon-report-first.md")
 
     assert (workdir / "recon-report.md").read_text().startswith("# Recon report")
-    assert (workdir / "client" / "first.md").exists()
+    assert (workdir / "reports" / "recon-report-first.md").exists()
 
 
 @pytest.mark.parametrize("path", ["../outside.md", "/tmp/outside.md", "scope.yaml", "notes.txt", "link/x.md"])

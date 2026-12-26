@@ -12,6 +12,7 @@ import dns.exception
 import dns.resolver
 
 from ..context import Context
+from ..lookup import why_failed
 from ..outcome import COULD_NOT_CHECK, gap, outcome
 
 _RECORD_TYPES = ["A", "AAAA", "MX", "NS", "TXT", "CNAME", "SOA"]
@@ -27,6 +28,7 @@ def dns_lookup(ctx: Context, host: str, record_types: list[str] | None = None) -
         resolve=True,
         dns_only=True,
     ) as record:
+        host = record.target
         ips = record.addresses.found
         if ctx.config.dry_run:
             record.complete({"dry_run": True})
@@ -49,7 +51,7 @@ def dns_lookup(ctx: Context, host: str, record_types: list[str] | None = None) -
                 exists = False
                 break
             except dns.exception.DNSException as exc:
-                gaps.append(gap(f"{rtype} records of {host}", str(exc) or type(exc).__name__))
+                gaps.append(gap(f"{rtype} records of {host}", why_failed(exc)))
 
         answer = outcome(bool(records), gaps)
         record.complete({"outcome": answer["outcome"], "record_types_found": list(records)})

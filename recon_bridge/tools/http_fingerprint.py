@@ -12,6 +12,7 @@ from typing import Any
 
 from ..context import Context
 from ..fetch import fetch
+from ..leaks import without_keys
 from ..outcome import gap, outcome
 
 _SECURITY_HEADERS = [
@@ -24,6 +25,11 @@ _SECURITY_HEADERS = [
 ]
 
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+def _short(text: str | None) -> str | None:
+    # The keys first: a key that is cut in two is not recognised any more.
+    return without_keys(text or "").strip()[:200] or None
 
 
 def http_fingerprint(ctx: Context, url: str) -> dict[str, Any]:
@@ -55,9 +61,9 @@ def http_fingerprint(ctx: Context, url: str) -> dict[str, Any]:
         **outcome(True, gaps),
         "final_status": page.status,
         "reachable": True,
-        "server": page.headers.get("server", "")[:200] or None,
-        "powered_by": page.headers.get("x-powered-by", "")[:200] or None,
-        "title": title_match.group(1).strip()[:200] if title_match else None,
+        "server": _short(page.headers.get("server")),
+        "powered_by": _short(page.headers.get("x-powered-by")),
+        "title": _short(title_match.group(1)) if title_match else None,
         "security_headers_present": (
             [h for h in _SECURITY_HEADERS if h in page.headers] if seen else None
         ),

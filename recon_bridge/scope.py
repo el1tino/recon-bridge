@@ -43,15 +43,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import idna
 import yaml
 
 # Ranges we refuse by default. An allow rule whose CIDR falls inside one of
 # these opts that specific range back in (useful for authorized internal work).
 _DEFAULT_DENY_NETS = [
     ipaddress.ip_network("0.0.0.0/8"),        # "this computer"; reaches localhost
-    ipaddress.ip_network("::/128"),
+    ipaddress.ip_network("::/96"),            # the same, and old forms such as ::10.0.0.5
     ipaddress.ip_network("127.0.0.0/8"),      # loopback
-    ipaddress.ip_network("::1/128"),
     ipaddress.ip_network("169.254.0.0/16"),   # link-local / cloud metadata
     ipaddress.ip_network("fe80::/10"),
     ipaddress.ip_network("10.0.0.0/8"),       # RFC1918 private
@@ -59,36 +59,59 @@ _DEFAULT_DENY_NETS = [
     ipaddress.ip_network("192.168.0.0/16"),
     ipaddress.ip_network("100.64.0.0/10"),    # shared provider space, some cloud metadata
     ipaddress.ip_network("fc00::/7"),         # unique local
+    ipaddress.ip_network("fec0::/10"),        # the older form of unique local
+    ipaddress.ip_network("168.63.129.16/32"),  # the platform of Azure, seen from its machines
+    ipaddress.ip_network("192.0.0.0/24"),     # special purposes, some cloud metadata
+    ipaddress.ip_network("198.18.0.0/15"),    # test networks
+    ipaddress.ip_network("224.0.0.0/3"),      # many computers at once, reserved, broadcast
+    ipaddress.ip_network("ff00::/8"),
+    ipaddress.ip_network("64:ff9b:1::/48"),   # tunnels that end in a local network
+    ipaddress.ip_network("2001::/32"),
 ]
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
 def _parse_ip(text: str) -> ipaddress._BaseAddress | None:
-    """Parse an address, or return None. An IPv4 address that is written as IPv6
-    (``::ffff:10.0.0.5``) comes back as IPv4, so the IPv4 rules apply to it."""
+    """Parse an address, or return None. Some IPv6 addresses are only a wrapper and
+    lead to an IPv4 address: ``::ffff:10.0.0.5``, 6to4 and NAT64. These come back
+    as that IPv4 address, so the IPv4 rules apply to them."""
     try:
         ip = ipaddress.ip_address(text)
     except ValueError:
         return None
-    return getattr(ip, "ipv4_mapped", None) or ip
+    if ip.version == 6:
+        if ip in _NAT64:
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        return ip.ipv4_mapped or ip.sixtofour or ip
+    return ip
 
 
 def spelled(host: str) -> str:
     """One spelling for a name: lower case, no end dot, and letters such as ä in
-    the ``xn--`` form that DNS uses."""
-    labels = host.lower().rstrip(".").split(".")
+    the ``xn--`` form that DNS uses. The web library and the DNS library use the
+    same rules (IDNA 2008). In the older rules of Python itself, ß and ss are one
+    name, so a different host than the checked one could be contacted.
+
+    Text that cannot be a name comes back as it is, and ``Scope.enforce`` refuses it."""
+    labels = _DOTS.split(host.lower())
     try:
-        return ".".join(label.encode("idna").decode("ascii") for label in labels)
+        labels = [
+            label if label.isascii() else idna.encode(label, uts46=True).decode("ascii") for label in labels
+        ]
     except UnicodeError:
         return host.lower()
+    return ".".join(labels).rstrip(".")
 
 
+_DOTS = re.compile(r"[.\u3002\uff0e\uff61]")  # all of these are a dot in a name
 _WILDCARD = re.compile(r"[*?\[]")
-_HOST_NAME = re.compile(r"[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})+")
+_ANY_WILDCARD = re.compile(r"[*?]|\[[^\[\]]+\]")
+_NAME = re.compile(r"[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*")
 
 
 def is_host_name(text: str) -> bool:
     """True for a full name in the ``spelled`` form, such as ``app.acme.example``."""
-    return bool(_HOST_NAME.fullmatch(text)) and _parse_ip(text) is None
+    return "." in text and bool(_NAME.fullmatch(text)) and _parse_ip(text) is None
 
 
 def _below(name: str, domain: str) -> bool:
@@ -129,6 +152,10 @@ def _hosts(section: dict[str, Any], name: str) -> list[str]:
                 f"{name}.hosts: {host!r} is not a host name. Leave out https://, ports and paths, "
                 f"and put addresses under cidrs."
             )
+        if re.search(r"\d", host) and not re.search(r"[^\W\d_]", host):
+            raise ScopeError(f"{name}.hosts: {host!r} is an address. Put it under {name}.cidrs.")
+        if not _NAME.fullmatch(_ANY_WILDCARD.sub("a", spelled(host))):
+            raise ScopeError(f"{name}.hosts: {host!r} is not a host name, so it would never match.")
     return hosts
 
 
@@ -274,7 +301,11 @@ class Scope:
                 f"Update the scope file's authorization before continuing."
             )
 
+        target = spelled(target)
         ip_literal = _parse_ip(target)
+        if ip_literal is None and not _NAME.fullmatch(target.removeprefix("*.")):
+            # Two libraries can read such text as two different names.
+            raise ScopeError(f"{target[:100]!r} is not a host name or an address.")
 
         # Deny rules first — they always win.
         ips_to_check = [ip_literal] if ip_literal is not None else []
@@ -342,7 +373,8 @@ class Scope:
             if self._denied(alias, []):
                 raise ScopeError(f"'{target}' is another name for {alias}, which matches a deny rule.")
         service = self.outside_service(aliases)
-        if service and spelled(target) not in map(spelled, self.allow_hosts):
+        exact = [spelled(pattern) for pattern in self.allow_hosts if not _WILDCARD.search(pattern)]
+        if service and spelled(target) not in exact:
             raise ScopeError(
                 f"'{target}' points to {service}, which looks like another company's service. "
                 f"A wildcard does not cover that, so nothing was sent. If you may test it, "
