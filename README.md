@@ -274,6 +274,9 @@ every push.
 
 ## Roadmap ideas
 
+- Next: an exposure report that shows what is visible from outside.
+  [docs/sources.md](docs/sources.md) lists the planned checks and what public
+  warnings really say about each one
 - TLS/certificate inspection tool, feeding findings into the same tree
 - Per-engagement audit log paths keyed off the scope file
 - A `prioritize` control that ranks the to-do by likely exposure
