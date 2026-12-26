@@ -14,23 +14,17 @@ import socket
 import textwrap
 import threading
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
 
-import dns.flags
-import dns.message
-import dns.rcode
-import dns.rdatatype
 import dns.resolver
-import dns.rrset
 import httpx
 import pytest
 
-from recon_bridge import exposure, practice
+from recon_bridge import exposure
 from recon_bridge.audit import AuditLog
 from recon_bridge.config import Config
 from recon_bridge.context import Context
 from recon_bridge.engagement import Engagement
-from recon_bridge.practice import Answer
+from recon_bridge.practice_town import NameServer, Town
 from recon_bridge.ratelimit import RateLimiter
 from recon_bridge.scope import Scope
 from recon_bridge.tools.check_exposure import check_exposure
@@ -69,80 +63,10 @@ def network(monkeypatch):
 # --- DNS ----------------------------------------------------------------------
 
 
-class FakeDNS:
-    """A real UDP name server on loopback that answers from ``records``.
-
-    ``records`` maps (name, type) to a list of values. ``broken`` holds names
-    that get a server failure, which is what an outage looks like. A name that
-    is in neither does not exist. A CNAME record is followed, as a real name
-    server does, and the reply holds the whole chain.
-    """
-
-    def __init__(self):
-        self.records: dict[tuple[str, str], list[str]] = {}
-        self.broken: set[str] = set()
-        self.queries: list[str] = []
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._sock.bind(("127.0.0.1", 0))
-        self.port = self._sock.getsockname()[1]
-        threading.Thread(target=self._serve, daemon=True).start()
-
-    def add(self, name: str, *addresses: str) -> None:
-        for address in addresses:
-            rtype = "AAAA" if ":" in address else "A"
-            self.records.setdefault((name, rtype), []).append(address)
-
-    def alias(self, name: str, target: str) -> None:
-        self.records[(name, "CNAME")] = [target]
-
-    def end_of_chain(self, name: str) -> str:
-        while target := self.records.get((name, "CNAME")):
-            name = target[0]
-        return name
-
-    def _serve(self) -> None:
-        while True:
-            try:
-                wire, peer = self._sock.recvfrom(4096)
-            except OSError:
-                return
-            query = dns.message.from_wire(wire)
-            question = query.question[0]
-            name = question.name.to_text(omit_final_dot=True).lower()
-            rtype = dns.rdatatype.to_text(question.rdtype)
-            self.queries.append(name)
-            reply = dns.message.make_response(query)
-            reply.flags |= dns.flags.RA
-            if name in self.broken:
-                reply.set_rcode(dns.rcode.SERVFAIL)
-            else:
-                while rtype != "CNAME" and (target := self.records.get((name, "CNAME"))):
-                    reply.answer.append(dns.rrset.from_text(name + ".", 60, "IN", "CNAME", target[0] + "."))
-                    name = target[0]
-                if values := self.records.get((name, rtype)):
-                    if rtype == "CNAME":
-                        values = [f"{values[0]}."]
-                    reply.answer.append(dns.rrset.from_text(name + ".", 60, "IN", rtype, *values))
-                elif not any(known == name for known, _ in self.records):
-                    reply.set_rcode(dns.rcode.NXDOMAIN)
-            self._sock.sendto(reply.to_wire(), peer)
-
-    def close(self) -> None:
-        self._sock.close()
-
-
 @pytest.fixture
 def dns_server(monkeypatch):
-    server = FakeDNS()
-    real_resolver = dns.resolver.Resolver
-
-    def resolver(*_args, **_kwargs):
-        made = real_resolver(configure=False)
-        made.nameservers = ["127.0.0.1"]
-        made.port = server.port
-        return made
-
-    monkeypatch.setattr(dns.resolver, "Resolver", resolver)
+    server = NameServer()
+    monkeypatch.setattr(dns.resolver, "Resolver", server.resolver)
 
     # The computer's own resolver knows the same names. Code that connects by
     # name, without using the checked address, gets there through this door.
@@ -266,71 +190,11 @@ ALLOW = """
 """
 
 
-class Town:
-    """All sites of a company on one local web server, told apart by host name."""
-
-    def __init__(self, dns_server, monkeypatch):
-        self.sites: dict[str, practice.Site] = {}
-        self.requests: list[tuple[str, str, str, dict]] = []  # method, host, path, headers
-        self.certificates: object = []
-        self._dns = dns_server
-        town = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def _answer(self):
-                host = self.headers["Host"].split(":")[0]
-                town.requests.append((self.command, host, self.path, dict(self.headers)))
-                site = town.sites[host]
-                answer = site(self.path) if callable(site) else site.get(self.path, Answer("no", 404))
-                body = answer.body.encode() if isinstance(answer.body, str) else answer.body
-                self.send_response_only(answer.status)
-                headers = dict(answer.headers)
-                if headers.get("Location", "").startswith("http://"):  # keep to our own port
-                    parts = urlsplit(headers["Location"])
-                    headers["Location"] = f"http://{parts.hostname}:{town.port}{parts.path}"
-                for key, value in headers.items():
-                    self.send_header(key, value)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = do_OPTIONS = _answer
-
-            def version_string(self):
-                return "practice"
-
-            def log_message(self, *_args):
-                pass
-
-        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.port = self._server.server_address[1]
-        threading.Thread(target=self._server.serve_forever, args=(0.01,), daemon=True).start()
-        monkeypatch.setattr(exposure, "ADDRESSES", (f"http://{{host}}:{self.port}",))
-        monkeypatch.setattr(httpx, "get", self._certificate_log)
-
-    def move_in(self, company: dict) -> None:
-        self.sites.update(company)
-        for host in company:
-            self._dns.add(host, "127.0.0.1")
-        self.certificates = [{"name_value": host} for host in self.sites]
-
-    def _certificate_log(self, url, **_options):
-        assert httpx.URL(url).host == "crt.sh"
-        if isinstance(self.certificates, Exception):
-            raise self.certificates
-        return httpx.Response(200, json=self.certificates, request=httpx.Request("GET", url))
-
-    def paths(self, host: str) -> list[str]:
-        return [path for _, h, path, _ in self.requests if h == host]
-
-    def close(self):
-        self._server.shutdown()
-        self._server.server_close()
-
-
 @pytest.fixture
 def town(dns_server, monkeypatch):
-    made = Town(dns_server, monkeypatch)
+    made = Town(dns_server)
+    monkeypatch.setattr(exposure, "ADDRESSES", made.addresses)
+    monkeypatch.setattr(httpx, "get", made.certificate_log)
     yield made
     made.close()
 
@@ -343,7 +207,7 @@ def proved(bench, dns_server):
         b = bench(scope or ALLOW.format(domain), rate_per_min=1_000_000, **options)
         record = prove_ownership(b.ctx, domain)
         if record["status"] == "code_ready":
-            dns_server.records[(record["record_name"], "TXT")] = [f'"{record["record_value"]}"']
+            dns_server.text(record["record_name"], record["record_value"])
             assert prove_ownership(b.ctx, domain)["status"] == "proved"
         return b
 

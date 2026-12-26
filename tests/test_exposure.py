@@ -654,7 +654,7 @@ def test_a_proof_that_is_removed_during_a_call_stops_that_call(town, proved):
 
 def test_a_host_with_an_internal_address_does_not_stop_the_rest(town, proved, network):
     town.move_in({"acme.example": {}, "www.acme.example": {"/": Answer("hi"), "/login": _login_page()}})
-    town._dns.add("dev.acme.example", "10.0.0.5")
+    town.names.add("dev.acme.example", "10.0.0.5")
     town.certificates.append({"name_value": "dev.acme.example"})
     result = run_check(proved())
     assert ("login_page", "www.acme.example", "/login") in _found(result)
