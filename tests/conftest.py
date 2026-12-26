@@ -68,7 +68,8 @@ class FakeDNS:
 
     ``records`` maps (name, type) to a list of values. ``broken`` holds names
     that get a server failure, which is what an outage looks like. A name that
-    is in neither does not exist.
+    is in neither does not exist. A CNAME record is followed, as a real name
+    server does, and the reply holds the whole chain.
     """
 
     def __init__(self):
@@ -85,6 +86,14 @@ class FakeDNS:
             rtype = "AAAA" if ":" in address else "A"
             self.records.setdefault((name, rtype), []).append(address)
 
+    def alias(self, name: str, target: str) -> None:
+        self.records[(name, "CNAME")] = [target]
+
+    def end_of_chain(self, name: str) -> str:
+        while target := self.records.get((name, "CNAME")):
+            name = target[0]
+        return name
+
     def _serve(self) -> None:
         while True:
             try:
@@ -100,10 +109,16 @@ class FakeDNS:
             reply.flags |= dns.flags.RA
             if name in self.broken:
                 reply.set_rcode(dns.rcode.SERVFAIL)
-            elif values := self.records.get((name, rtype)):
-                reply.answer.append(dns.rrset.from_text(question.name, 60, "IN", rtype, *values))
-            elif not any(known == name for known, _ in self.records):
-                reply.set_rcode(dns.rcode.NXDOMAIN)
+            else:
+                while rtype != "CNAME" and (target := self.records.get((name, "CNAME"))):
+                    reply.answer.append(dns.rrset.from_text(name + ".", 60, "IN", "CNAME", target[0] + "."))
+                    name = target[0]
+                if values := self.records.get((name, rtype)):
+                    if rtype == "CNAME":
+                        values = [f"{values[0]}."]
+                    reply.answer.append(dns.rrset.from_text(name + ".", 60, "IN", rtype, *values))
+                elif not any(known == name for known, _ in self.records):
+                    reply.set_rcode(dns.rcode.NXDOMAIN)
             self._sock.sendto(reply.to_wire(), peer)
 
     def close(self) -> None:
@@ -128,7 +143,7 @@ def dns_server(monkeypatch):
     real_getaddrinfo = socket.getaddrinfo
 
     def getaddrinfo(host, *args, **kwargs):
-        name = host.decode() if isinstance(host, bytes) else host
+        name = server.end_of_chain(host.decode() if isinstance(host, bytes) else host)
         known = server.records.get((name, "A")) or server.records.get((name, "AAAA"))
         return real_getaddrinfo(known[0] if known else host, *args, **kwargs)
 
@@ -219,6 +234,7 @@ def bench(tmp_path):
             scope_path=scope_path,
             audit_log_path=tmp_path / "audit.jsonl",
             engagement_path=tmp_path / "engagement.json",
+            ownership_path=tmp_path / "ownership.json",
             rate_per_min=rate_per_min,
             dry_run=dry_run,
         )

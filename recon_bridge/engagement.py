@@ -245,11 +245,14 @@ class Engagement:
             )
             self.save()
 
-    def record_dns(self, host: str, ips: list[str], record_types: list[str]) -> None:
+    def record_dns(
+        self, host: str, ips: list[str], record_types: list[str], points_to: list[str] | None = None
+    ) -> None:
         with self._lock:
             asset = self._asset(host)
             asset["resolved"] = True
             asset["ips"] = sorted(set(asset["ips"]) | set(ips))
+            asset["points_to"] = points_to or []
             if ips or record_types:
                 self.add_finding(
                     category="asset", target=host,
@@ -347,6 +350,8 @@ class Engagement:
                 if not info.get("resolved"):
                     add("dns_lookup", host,
                         "Asset not yet resolved; DNS maps it to addresses and reveals mail/NS records.")
+                if not scope.may_contact(host, info.get("points_to", [])):
+                    continue  # another company's service: only note the DNS information
                 scanned = info.get("scanned", bool(info.get("ports")))
                 if not scanned:
                     add("port_scan", host,
@@ -408,13 +413,14 @@ class Engagement:
             lines.append("## Assets")
             lines.append("")
             if self.assets:
-                lines.append("| Host | Addresses | Open ports | Fingerprinted |")
-                lines.append("| --- | --- | --- | --- |")
+                lines.append("| Host | Points to | Addresses | Open ports | Fingerprinted |")
+                lines.append("| --- | --- | --- | --- | --- |")
                 for host, info in sorted(self.assets.items()):
                     ips = ", ".join(info.get("ips") or []) or "—"
                     ports = ", ".join(str(p) for p in info.get("ports") or []) or "—"
                     fp = "yes" if info.get("fingerprinted") else "no"
-                    lines.append(f"| {_plain(host)} | {_plain(ips)} | {ports} | {fp} |")
+                    alias = _plain(" → ".join(info.get("points_to") or [])) or "—"
+                    lines.append(f"| {_plain(host)} | {alias} | {_plain(ips)} | {ports} | {fp} |")
             else:
                 lines.append("_No assets recorded yet._")
             lines.append("")

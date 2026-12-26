@@ -9,6 +9,7 @@ scope.yml
 
 # Engagement state and generated reports name real targets — keep them private.
 engagement.json*
+ownership.json*
 recon-report.md
 reports/
 

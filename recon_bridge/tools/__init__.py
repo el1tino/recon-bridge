@@ -22,6 +22,7 @@ from .engagement_tools import (
 )
 from .http_fingerprint import http_fingerprint
 from .port_scan import port_scan
+from .prove_ownership import prove_ownership
 from .subdomain_enum import subdomain_enum
 
 # Both front-ends tell the model this.
@@ -118,6 +119,30 @@ REGISTRY: list[ToolSpec] = [
     ),
     # --- Engagement controls (the PentestGPT-style task-tree operators) -------
     # These read/advance the local engagement state; they perform no network I/O.
+    ToolSpec(
+        name="prove_ownership",
+        description=(
+            "Prove that the user controls a domain, which the exposure report needs. The first "
+            "call returns a code and sends nothing. Show the user exactly where to put it. When "
+            "they say it is in place, call again to check. A proof lasts 30 days."
+        ),
+        fn=prove_ownership,
+        parameters={
+            "type": "object",
+            "properties": {
+                "domain": {"type": "string", "description": "Domain name, e.g. acme.example."},
+                "method": {
+                    "type": "string",
+                    "enum": ["dns", "file"],
+                    "description": (
+                        "'dns' covers the domain and every name below it. 'file' covers only "
+                        "this one host. Default: dns."
+                    ),
+                },
+            },
+            "required": ["domain"],
+        },
+    ),
     ToolSpec(
         name="explain_scope",
         description=(

@@ -25,6 +25,7 @@ def dns_lookup(ctx: Context, host: str, record_types: list[str] | None = None) -
         target=host,
         arguments={"host": host, "record_types": types},
         resolve=True,
+        dns_only=True,
     ) as record:
         ips = record.addresses.found
         if ctx.config.dry_run:
@@ -35,6 +36,7 @@ def dns_lookup(ctx: Context, host: str, record_types: list[str] | None = None) -
         resolver.lifetime = 5.0
         records: dict[str, list[str]] = {}
         gaps: list[dict[str, str]] = []
+        aliases = record.addresses.aliases
         exists = True
         for rtype in types:
             try:
@@ -42,6 +44,8 @@ def dns_lookup(ctx: Context, host: str, record_types: list[str] | None = None) -
             except dns.resolver.NoAnswer:
                 continue
             except dns.resolver.NXDOMAIN:
+                if aliases:
+                    continue  # this name exists; the one it points to does not
                 exists = False
                 break
             except dns.exception.DNSException as exc:
@@ -52,5 +56,13 @@ def dns_lookup(ctx: Context, host: str, record_types: list[str] | None = None) -
         if answer["outcome"] == COULD_NOT_CHECK:
             ctx.engagement.record_failure("dns_lookup", host, gaps[0]["why"])
         else:
-            ctx.engagement.record_dns(host, ips, list(records))
-        return {"host": host, **answer, "exists": exists, "resolved_ips": ips, "records": records}
+            ctx.engagement.record_dns(host, ips, list(records), aliases)
+        return {
+            "host": host,
+            **answer,
+            "exists": exists,
+            "resolved_ips": ips,
+            "points_to": aliases,
+            "outside_service": ctx.scope.outside_service(aliases),
+            "records": records,
+        }

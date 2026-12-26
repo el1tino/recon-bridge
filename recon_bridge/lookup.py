@@ -11,6 +11,7 @@ import ipaddress
 from dataclasses import dataclass, field
 
 import dns.exception
+import dns.message
 import dns.resolver
 
 
@@ -19,6 +20,8 @@ class Addresses:
     """The addresses a name points to, and what went wrong while asking."""
 
     found: list[str] = field(default_factory=list)
+    # The names it goes through on the way, when it is an alias (CNAME).
+    aliases: list[str] = field(default_factory=list)
     exists: bool = True
     problems: list[str] = field(default_factory=list)
 
@@ -26,6 +29,8 @@ class Addresses:
     def why_empty(self) -> str:
         if self.problems:
             return "the address could not be looked up: " + "; ".join(self.problems)
+        if not self.exists and self.aliases:
+            return f"it points to {self.aliases[-1]}, which does not exist"
         if not self.exists:
             return "the name does not exist"
         return "the name has no address"
@@ -43,12 +48,51 @@ def lookup_addresses(host: str, timeout: float = 5.0) -> Addresses:
     resolver.lifetime = timeout
     for rtype in ("A", "AAAA"):
         try:
-            result.found.extend(str(answer) for answer in resolver.resolve(host, rtype))
-        except dns.resolver.NoAnswer:
-            continue
-        except dns.resolver.NXDOMAIN:
+            answer = resolver.resolve(host, rtype)
+            result.found.extend(map(str, answer))
+            replies = [answer.response]
+        except dns.resolver.NoAnswer as exc:
+            replies = [exc.kwargs["response"]]
+        except dns.resolver.NXDOMAIN as exc:
             result.exists = False
-            break
+            replies = list(exc.kwargs["responses"].values())
         except dns.exception.DNSException as exc:
             result.problems.append(f"{rtype}: {exc}")
+            continue
+        for reply in replies:
+            for alias in _aliases(reply):
+                if alias not in result.aliases:
+                    result.aliases.append(alias)
+        if not result.exists:
+            break
     return result
+
+
+def _aliases(reply: dns.message.QueryMessage) -> list[str]:
+    chain = reply.resolve_chaining().cnames
+    return [link[0].target.to_text(omit_final_dot=True).lower() for link in chain]
+
+
+@dataclass
+class Text:
+    """The TXT records of one name."""
+
+    found: list[str] = field(default_factory=list)
+    alias: bool = False
+    problem: str | None = None
+
+
+def lookup_text(name: str, timeout: float = 5.0) -> Text:
+    """Look up the TXT records of ``name``. Records behind an alias are not returned."""
+    resolver = dns.resolver.Resolver()
+    resolver.lifetime = timeout
+    try:
+        answer = resolver.resolve(name, "TXT")
+    except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN):
+        return Text()
+    except dns.exception.DNSException as exc:
+        return Text(problem=str(exc) or type(exc).__name__)
+    if answer.chaining_result.cnames:
+        return Text(alias=True)
+    # A long record comes in parts that belong together.
+    return Text(found=[b"".join(record.strings).decode("utf-8", errors="replace") for record in answer])

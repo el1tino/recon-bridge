@@ -8,6 +8,7 @@ manager does it automatically). This is the only seam a new tool needs to learn.
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -16,6 +17,7 @@ from .audit import AuditLog
 from .config import Config
 from .engagement import Engagement
 from .lookup import Addresses, lookup_addresses
+from .ownership import Ownership, OwnershipError
 from .ratelimit import RateLimiter, RateLimitError
 from .scope import Scope, ScopeError
 
@@ -39,6 +41,8 @@ class Context:
         self.limiter = limiter
         # The engagement task tree (PTT): recon tools feed it, operator tools read it.
         self.engagement = engagement
+        self.ownership = Ownership(config.ownership_path)
+        self._needs_proof = False
 
     @classmethod
     def bootstrap(cls) -> Context:
@@ -48,6 +52,14 @@ class Context:
         limiter = RateLimiter(config.rate_per_min)
         engagement = Engagement.load(config.engagement_path)
         return cls(config, scope, audit, limiter, engagement)
+
+    def for_report(self) -> Context:
+        """The same context with one more lock: the guard also refuses every
+        target without a valid proof of ownership. The report uses only this one,
+        so no check can forget to ask."""
+        locked = copy.copy(self)
+        locked._needs_proof = True
+        return locked
 
     def refuse(
         self, *, tool: str, target: str, reason: str, arguments: dict[str, Any] | None = None
@@ -67,6 +79,7 @@ class Context:
         arguments: dict[str, Any],
         ports: Iterable[int] = (),
         resolve: bool = False,
+        dns_only: bool = False,
     ) -> Iterator[Record]:
         """Enforce scope + rate limit, open an audit record, yield it.
 
@@ -76,8 +89,13 @@ class Context:
         the check means nothing. If ``record.addresses.found`` is empty there
         is no checked address, so there is nothing the tool may connect to.
 
-        Raises ToolRefused if the target is out of scope or the rate limit is
-        hit; both are logged before raising so refusals are auditable too.
+        A name can point to another company's service. The guard refuses that
+        unless the scope file lists the exact host. A tool that only asks DNS
+        and never contacts the target passes ``dns_only=True`` to get past this.
+
+        Raises ToolRefused if the target is out of scope, has no proof of
+        ownership when that is needed, or the rate limit is hit. All of these
+        are logged before raising so refusals are auditable too.
         """
         addresses = Addresses()
         try:
@@ -85,11 +103,15 @@ class Context:
             self.scope.enforce(target)
             for port in ports:
                 self.scope.enforce(target, port)
+            if self._needs_proof:
+                self.ownership.require(target)
             self.limiter.check()
             if resolve:
                 addresses = lookup_addresses(target)
                 self.scope.enforce_resolved(target, addresses.found)
-        except (ScopeError, RateLimitError) as exc:
+                if not dns_only:
+                    self.scope.enforce_aliases(target, addresses.aliases)
+        except (ScopeError, OwnershipError, RateLimitError) as exc:
             raise self.refuse(
                 tool=tool, target=target, arguments=arguments, reason=str(exc)
             ) from exc

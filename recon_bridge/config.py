@@ -32,6 +32,7 @@ class Config:
     scope_path: Path
     audit_log_path: Path
     engagement_path: Path
+    ownership_path: Path
     rate_per_min: int
     dry_run: bool
 
@@ -45,6 +46,9 @@ class Config:
             ),
             engagement_path=Path(
                 os.environ.get("RECON_BRIDGE_ENGAGEMENT", "./engagement.json")
+            ),
+            ownership_path=Path(
+                os.environ.get("RECON_BRIDGE_OWNERSHIP", "./ownership.json")
             ),
             rate_per_min=int(os.environ.get("RECON_BRIDGE_RATE_PER_MIN", "30")),
             dry_run=os.environ.get("RECON_BRIDGE_DRY_RUN", "0") == "1",

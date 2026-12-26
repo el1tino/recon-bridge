@@ -9,16 +9,15 @@ reaching outside its authorization.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 import httpx
 
 from ..context import Context
 from ..outcome import gap, outcome
+from ..scope import is_host_name
 
 _CRT_SH = "https://crt.sh/"
-_HOST_NAME = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)+")
 
 
 def subdomain_enum(ctx: Context, domain: str) -> dict[str, Any]:
@@ -91,7 +90,7 @@ def _query_crtsh(domain: str) -> set[str]:
     for row in rows:
         for line in row.get("name_value", "").splitlines():
             line = line.strip().lstrip("*.").lower()
-            if not _HOST_NAME.fullmatch(line):
+            if not is_host_name(line):
                 continue  # anyone can put text in a public log
             if line == domain or line.endswith(f".{domain}"):
                 names.add(line)

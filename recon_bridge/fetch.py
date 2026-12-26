@@ -58,8 +58,9 @@ class Page:
     no_server: bool = False
 
 
-def fetch(ctx: Context, *, tool: str, url: str) -> Page | None:
-    """GET ``url`` and follow redirects while they stay in scope.
+def fetch(ctx: Context, *, tool: str, url: str, stay_on_host: bool = False) -> Page | None:
+    """GET ``url`` and follow redirects while they stay in scope. With
+    ``stay_on_host`` a redirect to any other host is not followed either.
 
     Raises ToolRefused if the first address is refused. Returns None in dry-run
     mode, after the checks and before any request.
@@ -90,6 +91,9 @@ def fetch(ctx: Context, *, tool: str, url: str) -> Page | None:
             return page
         if len(steps) >= MAX_REDIRECTS:
             page.stopped = {"to": shown(following), "why": "Too many redirects in a row."}
+            return page
+        if stay_on_host and following.raw_host != current.raw_host:
+            page.stopped = {"to": shown(following), "why": "It leads to another host."}
             return page
         steps.append(page.url)
         current = following

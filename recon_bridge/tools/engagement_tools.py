@@ -17,6 +17,7 @@ from typing import Any
 
 from ..context import Context
 from ..engagement import REPORT_HEADING
+from ..ownership import OwnershipError
 
 
 def explain_scope(ctx: Context) -> dict[str, Any]:
@@ -30,6 +31,10 @@ def explain_scope(ctx: Context) -> dict[str, Any]:
         "Tools act only on these targets. Anything else — including loopback, "
         "private ranges, and the cloud metadata endpoint — is refused."
     )
+    try:
+        summary["ownership"] = [proof.summary() for proof in ctx.ownership.proofs()]
+    except OwnershipError as exc:
+        summary["ownership"] = str(exc)
     return summary
 
 

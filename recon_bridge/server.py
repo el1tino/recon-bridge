@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import sys
+from typing import Literal
 
 import anyio
 from mcp.server.mcpserver import MCPServer
@@ -106,6 +107,18 @@ async def http_fingerprint(url: str) -> str:
 
 # --- Engagement controls (task-tree operators; no network I/O) ----------------
 
+async def prove_ownership(domain: str, method: Literal["dns", "file"] = "dns") -> str:
+    """Prove that the user controls a domain, which the exposure report needs. The
+    first call returns a code and sends nothing. Show the user exactly where to put
+    it. When they say it is in place, call again to check. A proof lasts 30 days.
+
+    domain: domain name, e.g. acme.example.
+    method: 'dns' covers the domain and every name below it. 'file' covers only
+        this one host.
+    """
+    return await _run_tool("prove_ownership", domain=domain, method=method)
+
+
 async def explain_scope() -> str:
     """Explain what this engagement authorizes: allowed hosts/CIDRs, the port
     allowlist, and the expiry. Performs no network action."""
@@ -151,6 +164,7 @@ def build_server() -> MCPServer:
     server.add_tool(subdomain_enum)
     server.add_tool(port_scan)
     server.add_tool(http_fingerprint)
+    server.add_tool(prove_ownership)
     server.add_tool(explain_scope)
     server.add_tool(engagement_status)
     server.add_tool(next_steps)

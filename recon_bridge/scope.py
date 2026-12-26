@@ -36,6 +36,7 @@ from __future__ import annotations
 import datetime as _dt
 import fnmatch
 import ipaddress
+import itertools
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -71,7 +72,7 @@ def _parse_ip(text: str) -> ipaddress._BaseAddress | None:
     return getattr(ip, "ipv4_mapped", None) or ip
 
 
-def _spelled(host: str) -> str:
+def spelled(host: str) -> str:
     """One spelling for a name: lower case, no end dot, and letters such as ä in
     the ``xn--`` form that DNS uses."""
     labels = host.lower().rstrip(".").split(".")
@@ -82,6 +83,16 @@ def _spelled(host: str) -> str:
 
 
 _WILDCARD = re.compile(r"[*?\[]")
+_HOST_NAME = re.compile(r"[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})+")
+
+
+def is_host_name(text: str) -> bool:
+    """True for a full name in the ``spelled`` form, such as ``app.acme.example``."""
+    return bool(_HOST_NAME.fullmatch(text)) and _parse_ip(text) is None
+
+
+def _below(name: str, domain: str) -> bool:
+    return name == domain or name.endswith(f".{domain}")
 
 
 # A mistake in the scope file must stop the tool. If it were ignored, a
@@ -223,9 +234,9 @@ class Scope:
     def _host_allowed(self, host: str) -> bool:
         """A wildcard covers one label: ``*.acme.example`` allows
         ``app.acme.example`` but not ``a.b.acme.example``."""
-        labels = _spelled(host).split(".")
+        labels = spelled(host).split(".")
         for pattern in self.allow_hosts:
-            wanted = _spelled(pattern).split(".")
+            wanted = spelled(pattern).split(".")
             if len(wanted) == len(labels) and all(map(fnmatch.fnmatchcase, labels, wanted)):
                 return True
         return False
@@ -236,7 +247,7 @@ class Scope:
     def _denied(self, host: str, ips: Iterable[ipaddress._BaseAddress]) -> str | None:
         """Unlike an allow rule, a deny wildcard covers every level below it."""
         for pattern in self.deny_hosts:
-            if fnmatch.fnmatchcase(_spelled(host), _spelled(pattern)):
+            if fnmatch.fnmatchcase(spelled(host), spelled(pattern)):
                 return f"host {host} matches an explicit deny rule"
         for ip in ips:
             if any(ip in n for n in self.deny_nets):
@@ -308,6 +319,43 @@ class Scope:
         reason = self._denied(target, parsed)
         if reason:
             raise ScopeError(f"Target '{target}' resolves to a refused address: {reason}.")
+
+    def outside_service(self, aliases: Iterable[str]) -> str | None:
+        """The first name in a chain of aliases (CNAME records) that belongs to
+        somebody else, or None. A name belongs here if it is in or below a
+        domain that the scope file names."""
+        own = [
+            ".".join(itertools.takewhile(lambda label: not _WILDCARD.search(label), labels[::-1])).split(".")
+            for labels in (spelled(pattern).split(".") for pattern in self.allow_hosts)
+        ]
+        domains = [".".join(labels[::-1]) for labels in own]
+        for alias in map(spelled, aliases):
+            if not any(_below(alias, domain) for domain in domains):
+                return alias
+        return None
+
+    def enforce_aliases(self, target: str, aliases: Iterable[str]) -> None:
+        """Refuse a name that leads to a denied host, or to another company's
+        service that the scope file does not list by its exact name."""
+        aliases = list(aliases)
+        for alias in aliases:
+            if self._denied(alias, []):
+                raise ScopeError(f"'{target}' is another name for {alias}, which matches a deny rule.")
+        service = self.outside_service(aliases)
+        if service and spelled(target) not in map(spelled, self.allow_hosts):
+            raise ScopeError(
+                f"'{target}' points to {service}, which looks like another company's service. "
+                f"A wildcard does not cover that, so nothing was sent. If you may test it, "
+                f"list the exact host '{spelled(target)}' under allow.hosts."
+            )
+
+    def may_contact(self, target: str, aliases: Iterable[str]) -> bool:
+        """The same check as ``enforce_aliases``, as a yes or no."""
+        try:
+            self.enforce_aliases(target, aliases)
+        except ScopeError:
+            return False
+        return True
 
     def summary(self) -> dict:
         warnings = []

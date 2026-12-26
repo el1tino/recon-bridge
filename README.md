@@ -55,6 +55,9 @@ Three ideas do most of the work:
 | `port_scan` | TCP port/service scan — `nmap -sV` when installed, else a built-in Python TCP-connect scan | Active |
 | `http_fingerprint` | A GET to an in-scope URL, following redirects only inside the scope: status, server banner, title, security-header posture, redirects | Low |
 
+`prove_ownership` is a lock for the exposure report that comes next. See
+[Proof of ownership](#proof-of-ownership).
+
 Every recon result has an `outcome`: `found`, `nothing_found` or
 `could_not_check`. The last two are never mixed up. If a lookup fails or a
 service is down, the result says what could not be checked and why, and so do
@@ -120,6 +123,14 @@ ground truth and acts on nothing outside it. See
 A mistake in this file stops the tool: an unknown or misspelled entry, a single
 value where a list belongs, or a rule as wide as `*` or `*.com`.
 
+**Names that point to another company.** `help.acme.example` may be an alias (a
+CNAME record) for a help desk at another company. `*.acme.example` does not give
+permission to test that company, so the tools send nothing to it. `dns_lookup`
+still shows where the name points. If you may test it, list that exact host under
+`allow.hosts`. This also covers cloud hosting, such as a website that runs on a
+platform of another company. The tool sees this only when the name is an alias.
+It cannot see it when the name has the other company's address directly.
+
 Protected ranges (loopback, RFC1918 private space, link-local, and the cloud
 metadata endpoint) are refused **even if** a broad rule like `0.0.0.0/0` would
 otherwise allow them. Opting one back in requires a *specific* allow CIDR that is
@@ -127,6 +138,33 @@ a subnet of the protected range — a deliberate carve-out, never an accident.
 
 Keep `scope.yaml` and `logs/` out of version control (the included `.gitignore`
 already does this): both can name real targets.
+
+---
+
+## Proof of ownership
+
+The exposure report (not built yet) will run only for a domain that you have
+proved you control. This is an extra lock. You still need the scope file.
+
+1. Call `prove_ownership` with your domain. It returns a code and sends nothing.
+2. Put the code in one of two places:
+
+   | Method | Where | What it covers |
+   |---|---|---|
+   | `dns` | A TXT record named `_recon-bridge-challenge.acme.example` | The domain and every name below it |
+   | `file` | A text file at `https://acme.example/.well-known/recon-bridge.txt` | Only that host |
+
+3. Call `prove_ownership` again. This check is the only request that can reach
+   your servers before there is proof. Then you can remove the record or file.
+
+A proof lasts 30 days. After that there is a new code, and you do this again.
+Codes and proofs are in `ownership.json`, which git ignores.
+
+What this lock does not do: it stops mistakes, not a person who changes the code
+or that file. The DNS check trusts the name server that your computer uses.
+
+The other tools do not ask for proof, because you may use them with written
+permission for systems that are not yours.
 
 ---
 
@@ -275,6 +313,7 @@ every push.
 ## Roadmap ideas
 
 - Next: an exposure report that shows what is visible from outside.
+  It will need proof of ownership.
   [docs/sources.md](docs/sources.md) lists the planned checks and what public
   warnings really say about each one
 - TLS/certificate inspection tool, feeding findings into the same tree
