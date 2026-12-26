@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 
 from ..context import Context
+from ..outcome import gap, outcome
 from ..scope import ScopeError
 
 _CRT_SH = "https://crt.sh/"
@@ -29,7 +30,14 @@ def subdomain_enum(ctx: Context, domain: str) -> dict[str, Any]:
             record.complete({"dry_run": True})
             return {"domain": domain, "dry_run": True, "subdomains": []}
 
-        names = _query_crtsh(domain)
+        try:
+            names = _query_crtsh(domain)
+        except (httpx.HTTPError, ValueError) as exc:
+            why = str(exc) or type(exc).__name__
+            answer = outcome(False, [gap("The certificate log service crt.sh", why)])
+            record.complete({"outcome": answer["outcome"], "why": why[:200]})
+            ctx.engagement.record_failure("subdomain_enum", domain, f"crt.sh: {why}")
+            return {"domain": domain, **answer, "subdomains": [], "dropped_out_of_scope": 0}
 
         in_scope: list[str] = []
         out_of_scope = 0
@@ -40,12 +48,19 @@ def subdomain_enum(ctx: Context, domain: str) -> dict[str, Any]:
             except ScopeError:
                 out_of_scope += 1
 
+        answer = outcome(bool(in_scope), [])
         record.complete(
-            {"found_total": len(names), "in_scope": len(in_scope), "dropped_out_of_scope": out_of_scope}
+            {
+                "outcome": answer["outcome"],
+                "found_total": len(names),
+                "in_scope": len(in_scope),
+                "dropped_out_of_scope": out_of_scope,
+            }
         )
         ctx.engagement.record_subdomains(domain, in_scope)
         return {
             "domain": domain,
+            **answer,
             "source": "crt.sh (Certificate Transparency)",
             "subdomains": in_scope,
             "dropped_out_of_scope": out_of_scope,
@@ -57,22 +72,27 @@ def subdomain_enum(ctx: Context, domain: str) -> dict[str, Any]:
 
 
 def _query_crtsh(domain: str) -> set[str]:
-    names: set[str] = set()
+    """Ask crt.sh for names under ``domain``. Raises if there is no usable answer,
+    so that an outage never looks like a domain without subdomains."""
+    resp = httpx.get(
+        _CRT_SH,
+        params={"q": f"%.{domain}", "output": "json"},
+        timeout=30.0,
+        # crt.sh is the only outside service we ask. Never go where it points.
+        follow_redirects=False,
+    )
+    resp.raise_for_status()
     try:
-        resp = httpx.get(
-            _CRT_SH,
-            params={"q": f"%.{domain}", "output": "json"},
-            timeout=30.0,
-            # crt.sh is the only outside service we ask. Never go where it points.
-            follow_redirects=False,
-        )
-        resp.raise_for_status()
-        for row in resp.json():
-            value = row.get("name_value", "")
-            for line in value.splitlines():
-                line = line.strip().lstrip("*.").lower()
-                if line.endswith(domain):
-                    names.add(line)
-    except Exception:  # noqa: BLE001 — network/JSON issues shouldn't crash the tool
-        return names
+        rows = resp.json()
+    except ValueError as exc:
+        raise ValueError("the answer was not the expected JSON") from exc
+    if not isinstance(rows, list):
+        raise ValueError("the answer was not a list of certificates")
+
+    names: set[str] = set()
+    for row in rows:
+        for line in row.get("name_value", "").splitlines():
+            line = line.strip().lstrip("*.").lower()
+            if line == domain or line.endswith(f".{domain}"):
+                names.add(line)
     return names

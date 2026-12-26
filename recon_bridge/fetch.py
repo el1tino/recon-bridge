@@ -50,6 +50,8 @@ class Page:
     # Set when a redirect was not followed: {"to": address, "why": reason}.
     stopped: dict[str, str] | None = None
     problem: str | None = None
+    # True when the name has no address, so there is no server to ask.
+    no_server: bool = False
 
 
 def fetch(ctx: Context, *, tool: str, url: str) -> Page | None:
@@ -116,6 +118,7 @@ def _one_step(
         page = Page(url=shown(url), host=host)
         if not record.addresses.found:
             page.problem = record.addresses.why_empty
+            page.no_server = not record.addresses.problems
             record.complete({"reachable": False})
             return page, None
 

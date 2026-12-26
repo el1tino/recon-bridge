@@ -27,7 +27,9 @@ INSTRUCTIONS = (
     "Authorization-aware reconnaissance tools. Every tool refuses any target "
     "not listed in the engagement scope file, and logs every call. If a tool "
     "returns a message beginning 'REFUSED:', the target is out of scope or the "
-    "rate limit was hit — do not retry; report the refusal to the operator."
+    "rate limit was hit — do not retry; report the refusal to the operator. "
+    "If a result has outcome 'could_not_check', the check did not work: say so, "
+    "and never describe it as finding nothing."
 )
 
 _ctx: Context | None = None

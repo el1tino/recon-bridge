@@ -62,11 +62,11 @@ class Finding:
 
 @dataclass
 class Task:
-    """A node in the task tree: a step either completed by a tool or suggested."""
+    """A node in the task tree: a step a tool ran, or one that is suggested."""
 
     phase: str  # discovery | enumeration | analysis
     title: str
-    status: str = "done"  # done | pending
+    status: str = "done"  # done | pending | could_not_check
     origin: str = "manual"  # tool name, "suggested", or "manual"
     detail: str = ""
     ts: str = field(default_factory=_now)
@@ -74,6 +74,14 @@ class Task:
 
 
 _PHASES = ["discovery", "enumeration", "analysis"]
+
+# How each recon tool appears in the tree: (phase, title).
+_STEPS = {
+    "subdomain_enum": ("discovery", "Enumerate subdomains of {}"),
+    "dns_lookup": ("discovery", "DNS lookup for {}"),
+    "port_scan": ("enumeration", "Port scan {}"),
+    "http_fingerprint": ("enumeration", "Fingerprint {}"),
+}
 
 
 class Engagement:
@@ -98,14 +106,23 @@ class Engagement:
         eng = cls(path)
         if not path.exists():
             return eng
+        text = path.read_text(encoding="utf-8")
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            return eng  # a corrupt/unreadable file starts a fresh tree, not a crash
-        eng.started = data.get("started", eng.started)
-        eng.assets = data.get("assets", {})
-        eng.findings = [Finding(**f) for f in data.get("findings", [])]
-        eng.tasks = [Task(**t) for t in data.get("tasks", [])]
+            data = json.loads(text)
+            eng.started = data.get("started", eng.started)
+            eng.assets = data.get("assets", {})
+            eng.findings = [Finding(**f) for f in data.get("findings", [])]
+            eng.tasks = [Task(**t) for t in data.get("tasks", [])]
+        except (ValueError, TypeError, AttributeError) as exc:
+            # Start again, but keep the damaged file and say that it happened.
+            # Otherwise lost results would look like no results.
+            eng = cls(path)
+            kept = path.with_name(f"{path.name}.damaged-{uuid.uuid4().hex[:8]}")
+            path.rename(kept)
+            eng.log_task(
+                phase="discovery", title="Read the earlier results", origin="engagement",
+                status="could_not_check", detail=f"The file was damaged ({exc}). Kept as {kept.name}.",
+            )
         return eng
 
     def save(self) -> None:
@@ -156,15 +173,15 @@ class Engagement:
     def log_task(
         self, *, phase: str, title: str, origin: str, status: str = "done", detail: str = ""
     ) -> Task | None:
-        """Append a task, de-duplicating a *pending* suggestion against any
-        existing task with the same title (a completed step supersedes a
-        pending one of the same name)."""
+        """Add a task, or update the one with the same title. The latest run of a
+        step decides its status. A suggestion never replaces a step that ran."""
         with self._lock:
             for existing in self.tasks:
                 if existing.title == title:
-                    if existing.status == "pending" and status == "done":
-                        existing.status = "done"
+                    if status != "pending":
+                        existing.status = status
                         existing.origin = origin
+                        existing.detail = detail
                         existing.ts = _now()
                     return None
             task = Task(phase=phase, title=title, status=status, origin=origin, detail=detail)
@@ -172,6 +189,21 @@ class Engagement:
             return task
 
     # ---- high-level recorders the recon tools call --------------------
+
+    def _log_step(self, tool: str, target: str, *, status: str = "done", detail: str = "") -> None:
+        phase, title = _STEPS[tool]
+        self.log_task(
+            phase=phase, title=title.format(target), detail=detail, status=status,
+            origin="suggested" if status == "pending" else tool,
+        )
+
+    def record_failure(self, tool: str, target: str, why: str) -> None:
+        """Record that a step did not work. It adds no finding, because nothing
+        was learned, and the step stays open."""
+        with self._lock:
+            self._asset(target)
+            self._log_step(tool, target, status="could_not_check", detail=why)
+            self.save()
 
     def record_subdomains(self, domain: str, names: list[str]) -> None:
         with self._lock:
@@ -182,9 +214,8 @@ class Engagement:
                     title=f"Subdomain of {domain} in scope",
                     source_tool="subdomain_enum",
                 )
-            self.log_task(
-                phase="discovery", origin="subdomain_enum",
-                title=f"Enumerate subdomains of {domain}",
+            self._log_step(
+                "subdomain_enum", domain,
                 detail=f"{len(names)} in-scope name(s) via Certificate Transparency",
             )
             self.save()
@@ -194,17 +225,14 @@ class Engagement:
             asset = self._asset(host)
             asset["resolved"] = True
             asset["ips"] = sorted(set(asset["ips"]) | set(ips))
-            self.add_finding(
-                category="asset", target=host,
-                title="Resolved via DNS",
-                source_tool="dns_lookup",
-                detail={"ips": ips, "record_types": record_types},
-            )
-            self.log_task(
-                phase="discovery", origin="dns_lookup",
-                title=f"DNS lookup for {host}",
-                detail=f"{len(ips)} address(es)",
-            )
+            if ips or record_types:
+                self.add_finding(
+                    category="asset", target=host,
+                    title="Resolved via DNS",
+                    source_tool="dns_lookup",
+                    detail={"ips": ips, "record_types": record_types},
+                )
+            self._log_step("dns_lookup", host, detail=f"{len(ips)} address(es)")
             self.save()
 
     def record_ports(self, target: str, open_ports: list[dict[str, Any]]) -> None:
@@ -212,6 +240,7 @@ class Engagement:
             asset = self._asset(target)
             nums = [p["port"] for p in open_ports if "port" in p]
             asset["ports"] = sorted(set(asset["ports"]) | set(nums))
+            asset["scanned"] = True
             for p in open_ports:
                 svc = p.get("service") or "unknown"
                 self.add_finding(
@@ -220,11 +249,7 @@ class Engagement:
                     source_tool="port_scan", severity="low",
                     detail={k: p.get(k) for k in ("port", "service", "version")},
                 )
-            self.log_task(
-                phase="enumeration", origin="port_scan",
-                title=f"Port scan {target}",
-                detail=f"{len(nums)} open port(s)",
-            )
+            self._log_step("port_scan", target, detail=f"{len(nums)} open port(s)")
             self.save()
 
     def record_http(self, host: str, result: dict[str, Any], seen_on: str | None = None) -> None:
@@ -254,9 +279,9 @@ class Engagement:
                         source_tool="http_fingerprint", severity=sev,
                         detail={"missing": missing},
                     )
-            self.log_task(
-                phase="enumeration", origin="http_fingerprint",
-                title=f"Fingerprint {host}",
+            self._log_step(
+                "http_fingerprint", host,
+                detail="" if result.get("reachable") else "no web server: the name has no address",
             )
             self.save()
 
@@ -309,13 +334,14 @@ class Engagement:
                     add("dns_lookup", host,
                         "Asset not yet resolved; DNS maps it to addresses and reveals mail/NS records.",
                         "discovery", f"DNS lookup for {host}")
-                if not info.get("ports"):
+                scanned = info.get("scanned", bool(info.get("ports")))
+                if not scanned:
                     add("port_scan", host,
                         "No port data yet; enumerate exposed TCP services.",
                         "enumeration", f"Port scan {host}")
                 web_ports = [p for p in info.get("ports", []) if p in _WEB_PORTS]
-                if not info.get("fingerprinted") and (web_ports or not info.get("ports")):
-                    scheme = "https" if 443 in web_ports or not info.get("ports") else "http"
+                if not info.get("fingerprinted") and (web_ports or not scanned):
+                    scheme = "https" if 443 in web_ports or not scanned else "http"
                     add("http_fingerprint", f"{scheme}://{host}",
                         "Web port open (or ports unknown); fingerprint headers and banner.",
                         "enumeration", f"Fingerprint {host}")
@@ -344,6 +370,10 @@ class Engagement:
                 "findings_by_severity": by_sev,
                 "tasks_done": sum(1 for t in self.tasks if t.status == "done"),
                 "tasks_pending": pending,
+                "tasks_could_not_check": [
+                    {"title": t.title, "why": t.detail}
+                    for t in self.tasks if t.status == "could_not_check"
+                ],
                 "asset_detail": self.assets,
             }
 
@@ -386,6 +416,17 @@ class Engagement:
                 lines.append("_No notable (low/medium/high) findings recorded._")
             lines.append("")
 
+            lines.append("## What we could not check")
+            lines.append("")
+            failed = [t for t in self.tasks if t.status == "could_not_check"]
+            if failed:
+                lines.append("These steps did not work. That is not the same as finding nothing.")
+                lines.append("")
+                lines.extend(f"- {t.title} — {t.detail}" for t in failed)
+            else:
+                lines.append("_Every step that ran gave an answer._")
+            lines.append("")
+
             phases = {p: [t for t in self.tasks if t.phase == p] for p in _PHASES}
             lines.append("## Task tree")
             lines.append("")
@@ -395,7 +436,7 @@ class Engagement:
                     continue
                 lines.append(f"### {phase.capitalize()}")
                 for t in tasks:
-                    mark = "x" if t.status == "done" else " "
+                    mark = {"done": "x", "could_not_check": "!"}.get(t.status, " ")
                     suffix = f" — {t.detail}" if t.detail else ""
                     lines.append(f"- [{mark}] {t.title}{suffix}")
                 lines.append("")

@@ -8,10 +8,12 @@ allowlist — is enforced before any packet leaves the host.
 
 from __future__ import annotations
 
+import re
 import socket
 from typing import Any
 
 from ..context import Context
+from ..outcome import COULD_NOT_CHECK, gap, outcome
 from .common import have_binary, run_cmd
 
 # A small, sensible default set for the fallback scanner.
@@ -44,26 +46,46 @@ def port_scan(
             record.complete({"dry_run": True, "ports_requested": len(scan_ports)})
             return {"target": target, "dry_run": True, "open_ports": []}
 
-        if not record.addresses.found:
-            return {"target": target, "open_ports": [], "note": record.addresses.why_empty}
-
-        # Scan the address the guard checked. By name, it could be another one.
-        address = record.addresses.found[0]
-        if have_binary("nmap"):
-            result = _nmap_scan(address, scan_ports, service_detection)
-            engine = "nmap"
+        engine = "nmap" if have_binary("nmap") else "tcp-connect (nmap not installed)"
+        if record.addresses.found:
+            # Scan the address the guard checked. By name, it could be another one.
+            address = record.addresses.found[0]
+            scan = _nmap_scan if engine == "nmap" else _tcp_connect_scan
+            open_ports, gaps = scan(address, scan_ports, service_detection)
         else:
-            result = _tcp_connect_scan(address, scan_ports)
-            engine = "tcp-connect (nmap not installed)"
-        result = {"target": target, "address": address, **result}
+            address, open_ports = None, []
+            looked_up = not record.addresses.problems
+            gaps = [] if looked_up else [gap(target, record.addresses.why_empty)]
 
-        record.complete({"engine": engine, "open_ports": len(result.get("open_ports", []))})
-        result["engine"] = engine
-        ctx.engagement.record_ports(target, result.get("open_ports", []))
-        return result
+        answer = outcome(bool(open_ports), gaps)
+        record.complete(
+            {"outcome": answer["outcome"], "engine": engine, "open_ports": len(open_ports)}
+        )
+        if answer["outcome"] == COULD_NOT_CHECK:
+            ctx.engagement.record_failure("port_scan", target, f"{gaps[0]['what']}: {gaps[0]['why']}")
+        else:
+            ctx.engagement.record_ports(target, open_ports)
+        return {
+            "target": target,
+            "address": address,
+            **answer,
+            "open_ports": open_ports,
+            "engine": engine,
+        }
 
 
-def _nmap_scan(address: str, ports: list[int], service_detection: bool) -> dict[str, Any]:
+# Each scanner returns the open ports and a list of what it could not check.
+_ScanResult = tuple[list[dict[str, Any]], list[dict[str, str]]]
+
+
+def _silent(count: int, total: int) -> list[dict[str, str]]:
+    """A port that says "closed" gave an answer. A silent one did not."""
+    if not count:
+        return []
+    return [gap(f"{count} of {total} ports", "no answer; a firewall may be dropping the requests")]
+
+
+def _nmap_scan(address: str, ports: list[int], service_detection: bool) -> _ScanResult:
     port_arg = ",".join(str(p) for p in ports)
     # -n: no name lookups of its own.
     args = ["nmap", "-Pn", "-n", "-p", port_arg]
@@ -73,48 +95,50 @@ def _nmap_scan(address: str, ports: list[int], service_detection: bool) -> dict[
         args.append("-sV")
     args.append(address)
     res = run_cmd(args, timeout=300)
-    open_ports = _parse_nmap(res.stdout)
-    return {
-        "open_ports": open_ports,
-        "raw_available": True,
-        "note": None if res.ok else f"nmap exited {res.returncode}: {res.stderr.strip()[:200]}",
-    }
+    open_ports, silent = _parse_nmap(res.stdout)
+    if not res.ok:
+        why = f"nmap stopped with code {res.returncode}: {res.stderr.strip()[:200]}"
+        return open_ports, [gap(f"Ports of {address}", why)]
+    return open_ports, _silent(silent, len(ports))
 
 
-def _parse_nmap(stdout: str) -> list[dict[str, Any]]:
-    out = []
-    for line in stdout.splitlines():
-        line = line.strip()
-        # Lines look like: "22/tcp open ssh OpenSSH 8.9p1"
-        if "/tcp" in line and (" open" in line or " filtered" in line):
-            parts = line.split()
-            port_proto = parts[0]
-            state = parts[1] if len(parts) > 1 else ""
-            service = parts[2] if len(parts) > 2 else ""
-            version = " ".join(parts[3:]) if len(parts) > 3 else ""
-            try:
-                port_num = int(port_proto.split("/")[0])
-            except ValueError:
-                continue
-            if state == "open":
-                out.append({"port": port_num, "state": state, "service": service, "version": version})
-    return out
-
-
-def _tcp_connect_scan(address: str, ports: list[int]) -> dict[str, Any]:
+def _parse_nmap(stdout: str) -> tuple[list[dict[str, Any]], int]:
+    """Return the open ports and how many ports gave no answer."""
     open_ports = []
-    for p in ports:
-        if _tcp_open(address, p):
-            open_ports.append({"port": p, "state": "open", "service": _guess_service(p), "version": ""})
-    return {"open_ports": open_ports, "raw_available": False, "note": None}
+    silent = 0
+    for line in stdout.splitlines():
+        # nmap sums up long lists: "Not shown: 23 filtered tcp ports (no-response)"
+        if line.startswith("Not shown:"):
+            silent += sum(int(n) for n in re.findall(r"(\d+) filtered", line))
+            continue
+        # Lines look like: "22/tcp open ssh OpenSSH 8.9p1"
+        match = re.match(r"(\d+)/tcp\s+(\S+)\s*(\S*)\s*(.*)", line.strip())
+        if not match:
+            continue
+        port, state, service, version = match.groups()
+        if state == "open":
+            open_ports.append(
+                {"port": int(port), "state": state, "service": service, "version": version}
+            )
+        elif state == "filtered":
+            silent += 1
+    return open_ports, silent
 
 
-def _tcp_open(host: str, port: int, timeout: float = 1.0) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
+def _tcp_connect_scan(address: str, ports: list[int], _service_detection: bool) -> _ScanResult:
+    open_ports = []
+    silent = 0
+    for port in ports:
+        try:
+            with socket.create_connection((address, port), timeout=1.0):
+                open_ports.append(
+                    {"port": port, "state": "open", "service": _guess_service(port), "version": ""}
+                )
+        except ConnectionRefusedError:
+            continue
+        except OSError:
+            silent += 1
+    return open_ports, _silent(silent, len(ports))
 
 
 _SERVICE_HINTS = {

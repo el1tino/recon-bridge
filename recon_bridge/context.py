@@ -106,9 +106,8 @@ class Context:
                 status="error", detail=repr(exc),
             )
             raise
-        finally:
-            if not record.completed:
-                record.complete({})
+        if not record.completed:
+            record.complete({})
 
 
 class Record:

@@ -12,6 +12,7 @@ from typing import Any
 
 from ..context import Context
 from ..fetch import fetch
+from ..outcome import gap, outcome
 
 _SECURITY_HEADERS = [
     "strict-transport-security",
@@ -31,9 +32,14 @@ def http_fingerprint(ctx: Context, url: str) -> dict[str, Any]:
         return {"url": url, "dry_run": True}
 
     if page.problem:
-        ctx.engagement.record_http(page.asked_host, {"reachable": False})
+        gaps = [] if page.no_server else [gap(page.url, page.problem)]
+        if gaps:
+            ctx.engagement.record_failure("http_fingerprint", page.asked_host, page.problem)
+        else:
+            ctx.engagement.record_http(page.asked_host, {"reachable": False})
         return {
             "url": page.url,
+            **outcome(False, gaps),
             "reachable": False,
             "error": page.problem,
             "redirect_chain": page.redirects,
@@ -43,8 +49,10 @@ def http_fingerprint(ctx: Context, url: str) -> dict[str, Any]:
     # A redirect that was not followed says nothing about the page behind it.
     seen = page.stopped is None
     title_match = _TITLE_RE.search(page.text[:20000]) if seen else None
+    gaps = [] if seen else [gap(f"The page at {page.stopped['to']}", page.stopped["why"])]
     result = {
         "url": page.url,
+        **outcome(True, gaps),
         "final_status": page.status,
         "reachable": True,
         "server": page.headers.get("server"),
@@ -60,4 +68,10 @@ def http_fingerprint(ctx: Context, url: str) -> dict[str, Any]:
         "redirect_stopped": page.stopped,
     }
     ctx.engagement.record_http(page.asked_host, result, seen_on=page.host)
+    if not seen:
+        ctx.engagement.record_failure(
+            "http_fingerprint",
+            page.asked_host,
+            f"It redirects to {page.stopped['to']}, which was not followed. {page.stopped['why']}",
+        )
     return result

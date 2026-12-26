@@ -55,6 +55,11 @@ Three ideas do most of the work:
 | `port_scan` | TCP port/service scan — `nmap -sV` when installed, else a built-in Python TCP-connect scan | Active |
 | `http_fingerprint` | A GET to an in-scope URL, following redirects only inside the scope: status, server banner, title, security-header posture, redirects | Low |
 
+Every recon result has an `outcome`: `found`, `nothing_found` or
+`could_not_check`. The last two are never mixed up. If a lookup fails or a
+service is down, the result says what could not be checked and why, and so do
+the task tree, the report and the audit log.
+
 **Engagement controls** — the task-tree operators (inspired by PentestGPT's
 `todo` / `next` / `discuss`); these read and advance local state only and touch
 no network:

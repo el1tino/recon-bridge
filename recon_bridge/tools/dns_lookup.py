@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import dns.exception
 import dns.resolver
 
 from ..context import Context
+from ..outcome import COULD_NOT_CHECK, gap, outcome
 
 _RECORD_TYPES = ["A", "AAAA", "MX", "NS", "TXT", "CNAME", "SOA"]
 
@@ -32,18 +34,23 @@ def dns_lookup(ctx: Context, host: str, record_types: list[str] | None = None) -
         resolver = dns.resolver.Resolver()
         resolver.lifetime = 5.0
         records: dict[str, list[str]] = {}
+        gaps: list[dict[str, str]] = []
+        exists = True
         for rtype in types:
             try:
-                answers = resolver.resolve(host, rtype)
-                records[rtype] = [str(a) for a in answers]
+                records[rtype] = [str(a) for a in resolver.resolve(host, rtype)]
             except dns.resolver.NoAnswer:
                 continue
             except dns.resolver.NXDOMAIN:
-                records["_error"] = ["NXDOMAIN — host does not exist"]
+                exists = False
                 break
-            except Exception as exc:  # noqa: BLE001
-                records.setdefault("_warnings", []).append(f"{rtype}: {exc}")
+            except dns.exception.DNSException as exc:
+                gaps.append(gap(f"{rtype} records of {host}", str(exc) or type(exc).__name__))
 
-        record.complete({"record_types_found": [k for k in records if not k.startswith("_")]})
-        ctx.engagement.record_dns(host, ips, [k for k in records if not k.startswith("_")])
-        return {"host": host, "resolved_ips": ips, "records": records}
+        answer = outcome(bool(records), gaps)
+        record.complete({"outcome": answer["outcome"], "record_types_found": list(records)})
+        if answer["outcome"] == COULD_NOT_CHECK:
+            ctx.engagement.record_failure("dns_lookup", host, gaps[0]["why"])
+        else:
+            ctx.engagement.record_dns(host, ips, list(records))
+        return {"host": host, **answer, "exists": exists, "resolved_ips": ips, "records": records}
