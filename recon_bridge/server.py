@@ -20,8 +20,10 @@ import sys
 import anyio
 from mcp.server.mcpserver import MCPServer
 
+from . import __version__
 from .context import Context, ToolRefused
-from .tools import BY_NAME
+from .scope import ScopeError
+from .tools import BY_NAME, UNTRUSTED
 
 INSTRUCTIONS = (
     "Authorization-aware reconnaissance tools. Every tool refuses any target "
@@ -29,7 +31,7 @@ INSTRUCTIONS = (
     "returns a message beginning 'REFUSED:', the target is out of scope or the "
     "rate limit was hit — do not retry; report the refusal to the operator. "
     "If a result has outcome 'could_not_check', the check did not work: say so, "
-    "and never describe it as finding nothing."
+    "and never describe it as finding nothing. " + UNTRUSTED
 )
 
 _ctx: Context | None = None
@@ -144,7 +146,7 @@ async def export_report(path: str | None = None) -> str:
 
 
 def build_server() -> MCPServer:
-    server = MCPServer("recon-bridge", instructions=INSTRUCTIONS, version="0.2.0")
+    server = MCPServer("recon-bridge", instructions=INSTRUCTIONS, version=__version__)
     server.add_tool(dns_lookup)
     server.add_tool(subdomain_enum)
     server.add_tool(port_scan)
@@ -158,16 +160,21 @@ def build_server() -> MCPServer:
 
 
 def main() -> None:
+    try:
+        _context()
+    except ScopeError as exc:
+        raise SystemExit(f"Cannot start: {exc}") from exc
     if "--check" in sys.argv:
         ctx = _context()
+        summary = ctx.scope.summary()
         print("Scope loaded successfully:\n")
-        print(json.dumps(ctx.scope.summary(), indent=2))
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        for warning in summary["warnings"]:
+            print(f"\nWARNING: {warning}")
         print(f"\nAudit log: {ctx.config.audit_log_path}")
         print(f"Rate limit: {ctx.config.rate_per_min}/min")
         print(f"Dry run:    {ctx.config.dry_run}")
         return
-    # Validate scope before opening the transport, so misconfig fails loudly.
-    _context()
     build_server().run("stdio")
 
 

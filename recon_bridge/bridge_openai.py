@@ -25,10 +25,13 @@ Run::
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 from .context import Context, ToolRefused
-from .tools import BY_NAME, REGISTRY
+from .tools import BY_NAME, REGISTRY, UNTRUSTED
+
+_DEFAULT_MODEL = "gpt-6-luna"
 
 _SYSTEM = (
     "You are a reconnaissance assistant operating under a strict authorization "
@@ -37,7 +40,7 @@ _SYSTEM = (
     "rate-limited — do not retry it; explain the refusal. If a result has outcome "
     "'could_not_check', the check did not work: say so, and never describe it as "
     "finding nothing. Summarize findings "
-    "clearly and never fabricate results you did not get from a tool."
+    "clearly and never fabricate results you did not get from a tool. " + UNTRUSTED
 )
 
 
@@ -71,7 +74,7 @@ def _dispatch(ctx: Context, name: str, arguments: dict) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
-def run(instruction: str, model: str = "gpt-4o", max_steps: int = 12) -> str:
+def run(instruction: str, model: str | None = None, max_steps: int = 12) -> str:
     try:
         from openai import OpenAI
     except ImportError as exc:  # pragma: no cover
@@ -82,6 +85,10 @@ def run(instruction: str, model: str = "gpt-4o", max_steps: int = 12) -> str:
 
     ctx = Context.bootstrap()
     client = OpenAI()
+    model = model or os.environ.get("RECON_BRIDGE_OPENAI_MODEL") or _DEFAULT_MODEL
+    # The default model accepts tools here only with this setting. Other models
+    # and other servers may not know the setting, so they do not get it.
+    options = {"reasoning_effort": "none"} if model == _DEFAULT_MODEL else {}
     tools = _openai_tool_schemas()
     messages = [
         {"role": "system", "content": _SYSTEM},
@@ -89,7 +96,7 @@ def run(instruction: str, model: str = "gpt-4o", max_steps: int = 12) -> str:
     ]
 
     for _ in range(max_steps):
-        resp = client.chat.completions.create(model=model, messages=messages, tools=tools)
+        resp = client.chat.completions.create(model=model, messages=messages, tools=tools, **options)
         msg = resp.choices[0].message
 
         if not msg.tool_calls:

@@ -1,28 +1,31 @@
 # ---------------------------------------------------------------------------
-# Engagement scope — the toolkit will ONLY act on targets listed here.
-# Copy this to ../scope.yaml and edit. Treat it as the written authorization
-# boundary for the engagement; keep it out of version control.
+# Engagement scope: the tool ONLY acts on targets listed here.
+# Copy this to ../scope.yaml and edit it. Treat it as the written permission
+# for the engagement, and keep it out of version control.
+#
+# The names and addresses below are reserved for examples and belong to nobody.
+# A mistake in this file, such as a misspelled entry, stops the tool.
 # ---------------------------------------------------------------------------
 
-engagement: "Example Corp — external recon (DEMO)"
-authorized_by: "security-lead@example.com"   # who signed the authorization
-expires: "2026-12-31"                          # inclusive; tools refuse after this
+engagement: "Acme external recon (EXAMPLE)"
+authorized_by: "Name of the person who gave written permission"
+expires: "2026-01-01"          # Last day. In the past on purpose: nothing runs until you change it.
 
 allow:
   hosts:
-    - example.com
-    - "*.example.com"          # wildcard matches one label: app.example.com, api.example.com
+    - acme.example
+    - "*.acme.example"         # one level: app.acme.example, but not a.b.acme.example
   cidrs:
-    - 93.184.216.0/24          # example.com's block (illustrative)
+    - 192.0.2.0/24
 
-# Optional. Deny always overrides allow — carve out things you must not touch.
+# Optional. Deny always wins. Here a wildcard covers every level below it.
 deny:
   hosts:
-    - payments.example.com
+    - payments.acme.example
   cidrs: []
 
-# Optional. If present, port_scan refuses ports outside this list.
-# Leave empty or omit for "any port".
+# Optional. If present, port_scan refuses other ports, and scans exactly these
+# when you name none. Leave it out for "any port".
 ports:
   - 80
   - 443

@@ -24,6 +24,10 @@ _COMMON_PORTS = [
 ]
 
 
+# One call is one step for the rate limit, so it must stay a small step.
+MAX_PORTS = 1000
+
+
 def port_scan(
     ctx: Context,
     target: str,
@@ -31,6 +35,14 @@ def port_scan(
     service_detection: bool = True,
 ) -> dict[str, Any]:
     scan_ports = ports or ctx.scope.ports or _COMMON_PORTS
+
+    if len(scan_ports) > MAX_PORTS or not all(1 <= p <= 65535 for p in scan_ports):
+        raise ctx.refuse(
+            tool="port_scan",
+            target=target,
+            arguments={"ports_requested": len(scan_ports)},
+            reason=f"Give at most {MAX_PORTS} ports in one call, each from 1 to 65535.",
+        )
 
     # Enforce scope on the target and each requested port up front. If a
     # specific port is out of scope we refuse the whole call rather than

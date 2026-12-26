@@ -29,7 +29,9 @@ can only ever point at targets you are already authorized to test.
 from __future__ import annotations
 
 import datetime as _dt
+import html
 import json
+import re
 import threading
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -43,6 +45,20 @@ REPORT_HEADING = "# Recon report"
 
 # In the order to try them.
 _WEB_PORTS = (443, 80, 8443, 8080, 8000, 8888)
+
+
+_MARKDOWN = re.compile(r"([\\`*_|~])")
+
+
+def _plain(text: Any) -> str:
+    """Make text safe to show in the report: one line, not too long, and with no
+    working Markdown or HTML. Much of it comes from the target."""
+    line = " ".join(str(text).split())
+    if len(line) > 300:
+        line = line[:300] + "…"
+    line = html.escape(line, quote=False).replace("[", "&#91;").replace("]", "&#93;")
+    line = line.replace("://", ":\u200b//")  # no automatic links
+    return _MARKDOWN.sub(r"\\\1", line)
 
 
 def _web_address(host: str, port: int) -> str:
@@ -381,9 +397,9 @@ class Engagement:
         """Render the tree as a Markdown recon report (the roadmap's export)."""
         with self._lock:
             lines: list[str] = []
-            lines.append(f"{REPORT_HEADING} — {scope_summary.get('engagement', 'engagement')}")
+            lines.append(f"{REPORT_HEADING} — {_plain(scope_summary.get('engagement', 'engagement'))}")
             lines.append("")
-            lines.append(f"- **Authorized by:** {scope_summary.get('authorized_by', 'UNSPECIFIED')}")
+            lines.append(f"- **Authorized by:** {_plain(scope_summary.get('authorized_by', 'UNSPECIFIED'))}")
             lines.append(f"- **Scope expires:** {scope_summary.get('expires') or 'n/a'}")
             lines.append(f"- **Started:** {self.started}")
             lines.append(f"- **Generated:** {_now()}")
@@ -398,7 +414,7 @@ class Engagement:
                     ips = ", ".join(info.get("ips") or []) or "—"
                     ports = ", ".join(str(p) for p in info.get("ports") or []) or "—"
                     fp = "yes" if info.get("fingerprinted") else "no"
-                    lines.append(f"| {host} | {ips} | {ports} | {fp} |")
+                    lines.append(f"| {_plain(host)} | {_plain(ips)} | {ports} | {fp} |")
             else:
                 lines.append("_No assets recorded yet._")
             lines.append("")
@@ -411,7 +427,8 @@ class Engagement:
                 lines.append("| --- | --- | --- | --- |")
                 order = {"high": 0, "medium": 1, "low": 2, "info": 3}
                 for f in sorted(notable, key=lambda x: order.get(x.severity, 9)):
-                    lines.append(f"| {f.severity} | {f.target} | {f.title} | {f.source_tool} |")
+                    target, title = _plain(f.target), _plain(f.title)
+                    lines.append(f"| {f.severity} | {target} | {title} | {f.source_tool} |")
             else:
                 lines.append("_No notable (low/medium/high) findings recorded._")
             lines.append("")
@@ -422,7 +439,7 @@ class Engagement:
             if failed:
                 lines.append("These steps did not work. That is not the same as finding nothing.")
                 lines.append("")
-                lines.extend(f"- {t.title} — {t.detail}" for t in failed)
+                lines.extend(f"- {_plain(t.title)} — {_plain(t.detail)}" for t in failed)
             else:
                 lines.append("_Every step that ran gave an answer._")
             lines.append("")
@@ -437,7 +454,7 @@ class Engagement:
                 lines.append(f"### {phase.capitalize()}")
                 for t in tasks:
                     mark = {"done": "x", "could_not_check": "!"}.get(t.status, " ")
-                    suffix = f" — {t.detail}" if t.detail else ""
-                    lines.append(f"- [{mark}] {t.title}{suffix}")
+                    suffix = f" — {_plain(t.detail)}" if t.detail else ""
+                    lines.append(f"- [{mark}] {_plain(t.title)}{suffix}")
                 lines.append("")
             return "\n".join(lines).rstrip() + "\n"

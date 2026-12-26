@@ -16,7 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Only needed if you want the ChatGPT / OpenAI bridge.
-openai = ["openai>=1.40.0"]
+openai = ["openai>=2.0"]
 dev = ["pytest>=8.0", "ruff==0.17.8", "trustme>=1.2"]
 
 [project.scripts]

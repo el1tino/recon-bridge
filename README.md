@@ -23,7 +23,7 @@ Three ideas do most of the work:
 1. **One registry, many front-ends.** Every capability is a plain function
    listed once in `recon_bridge/tools/__init__.py`. The MCP server and the
    ChatGPT bridge both read that registry, so "works with ChatGPT *and* Claude"
-   costs no duplicated code — and a new tool is one entry, wired to both at once.
+   does not mean two versions of a tool. A test fails if the two ever differ.
 
 2. **The safety backbone is the only path to a target.** No tool talks to the
    network directly. Each one calls `ctx.guard(...)`, which enforces scope,
@@ -91,7 +91,7 @@ Then create your config:
 
 ```bash
 cp .env.example .env
-cp examples/scope.example.yaml scope.yaml   # then EDIT scope.yaml for your engagement
+cp examples/scope.example.yaml scope.yaml   # then EDIT it: it refuses everything until you change the date
 python -m recon_bridge.server --check        # validates scope, prints the summary
 ```
 
@@ -114,6 +114,11 @@ ground truth and acts on nothing outside it. See
 - `ports` — optional; if present, `port_scan` refuses ports outside the list, and
   scans exactly this list when you name no ports.
 - `expires` — after this date, every tool refuses until you renew authorization.
+- `authorized_by` — who gave the permission. `--check` warns if this or `expires`
+  is missing.
+
+A mistake in this file stops the tool: an unknown or misspelled entry, a single
+value where a list belongs, or a rule as wide as `*` or `*.com`.
 
 Protected ranges (loopback, RFC1918 private space, link-local, and the cloud
 metadata endpoint) are refused **even if** a broad rule like `0.0.0.0/0` would
@@ -141,7 +146,7 @@ path.
 ### Claude Desktop
 Add an entry to your `claude_desktop_config.json` MCP servers block that launches
 `python -m recon_bridge.server`, with `RECON_BRIDGE_SCOPE` pointing at your scope
-file. Restart Claude Desktop; the four tools appear in the tool list.
+file. Restart Claude Desktop; the tools appear in the tool list.
 
 Once connected, just ask in natural language — "enumerate subdomains of
 acme.example and fingerprint the web host." Claude calls the tools; the backbone
@@ -153,9 +158,11 @@ keeps every call inside scope.
 
 You have two independent options:
 
-**1. ChatGPT's MCP connector (no bridge).** ChatGPT's Developer Mode / connector
-support can point directly at the MCP server from `server.py` — the same server
-Claude uses. Nothing extra to run.
+**1. ChatGPT itself, through a tunnel.** ChatGPT cannot start a program on your
+computer, and this server has no web address. OpenAI's
+[Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+can connect the two. We have not tested this route. Never put this server on a
+public address: anyone who can reach it can use your scope.
 
 **2. The API bridge (`bridge_openai.py`).** For scripts, headless runs, or any
 OpenAI-compatible endpoint, this runs an agentic loop that offers the tools to
@@ -166,8 +173,10 @@ export OPENAI_API_KEY=sk-...
 python -m recon_bridge.bridge_openai "Fingerprint https://app.acme.example and list missing security headers"
 ```
 
-Because both paths read the shared registry, ChatGPT and Claude get identical
-tools with identical guardrails.
+The default model is `gpt-6-luna`. Set `RECON_BRIDGE_OPENAI_MODEL` to use another
+one, and `OPENAI_BASE_URL` to use another OpenAI-compatible server.
+
+Both paths use the same tools and the same guard.
 
 ---
 
@@ -209,6 +218,17 @@ control.
 
 ---
 
+## Text from a target is untrusted
+
+Page titles, headers, service versions and certificate names are written by the
+target, and may try to trick you or a model. They are shortened, shown as plain
+text in the report, and both front-ends tell the model never to follow
+instructions in them. This lowers the risk. It does not remove it, so read what
+a model proposes. The guard does not depend on the model: whatever a page says,
+no tool leaves the scope.
+
+---
+
 ## The audit trail
 
 Every invocation appends one JSON line to `logs/audit.jsonl` (configurable):
@@ -240,16 +260,15 @@ The ChatGPT bridge picks it up automatically from the registry.
 ## Tests
 
 ```bash
-pip install pytest
+pip install -e '.[dev]'
 pytest -q
+ruff check .
 ```
 
-The suite covers two layers. The authorization boundary: wildcard matching,
-deny-over-allow precedence, protected-range refusal, port allowlists, engagement
-expiry, and refusing a host that resolves into private space. And the engagement
-task tree: finding de-duplication, persistence round-trips, scope-filtered
-suggestions (including skipping an asset that has fallen out of scope), and
-report rendering.
+No test uses the internet. The scope tests use a tripwire (`tests/conftest.py`)
+that records every TCP connection and blocks the ones that leave the computer,
+so a tool that contacts something it should not is caught. GitHub runs the tests, the linter and a secret scan on
+every push.
 
 ---
 

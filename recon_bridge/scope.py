@@ -36,9 +36,11 @@ from __future__ import annotations
 import datetime as _dt
 import fnmatch
 import ipaddress
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -79,6 +81,61 @@ def _spelled(host: str) -> str:
         return host.lower()
 
 
+_WILDCARD = re.compile(r"[*?\[]")
+
+
+# A mistake in the scope file must stop the tool. If it were ignored, a
+# misspelled deny rule would silently allow what it was meant to forbid.
+
+
+def _section(value: Any, name: str, known: set[str]) -> dict[str, Any]:
+    if value is None:
+        return {}
+    where = name or "The scope file"
+    if not isinstance(value, dict):
+        raise ScopeError(f"The scope file is wrong: {where} must have named entries: {sorted(known)}.")
+    for key in value:
+        if key not in known:
+            full = f"{name}.{key}" if name else key
+            raise ScopeError(f"The scope file has an unknown entry {full!r}. Known: {sorted(known)}.")
+    return value
+
+
+def _list(section: dict[str, Any], key: str, name: str) -> list[Any]:
+    value = section.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ScopeError(f"{name} must be a list. Write [{value}] or use lines that start with '-'.")
+    return value
+
+
+def _hosts(section: dict[str, Any], name: str) -> list[str]:
+    hosts = [str(h).lower() for h in _list(section, "hosts", f"{name}.hosts")]
+    for host in hosts:
+        if re.search(r"[\s/:@]", host):
+            raise ScopeError(
+                f"{name}.hosts: {host!r} is not a host name. Leave out https://, ports and paths, "
+                f"and put addresses under cidrs."
+            )
+    return hosts
+
+
+def _networks(section: dict[str, Any], name: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    try:
+        return [ipaddress.ip_network(str(c)) for c in _list(section, "cidrs", f"{name}.cidrs")]
+    except ValueError as exc:
+        raise ScopeError(f"{name}.cidrs: {exc}.") from exc
+
+
+def _ports(data: dict[str, Any]) -> list[int]:
+    ports = _list(data, "ports", "ports")
+    for port in ports:
+        if not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ScopeError(f"ports: {port!r} is not a port number.")
+    return ports
+
+
 class ScopeError(Exception):
     """Raised when a target is out of scope, denied, or the engagement lapsed."""
 
@@ -103,25 +160,36 @@ class Scope:
                 f"No scope file at {path}. Refusing to run without an "
                 f"explicit list of authorized targets. Copy examples/scope.example.yaml."
             )
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        allow = data.get("allow", {}) or {}
-        deny = data.get("deny", {}) or {}
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            raise ScopeError(f"The scope file is not valid YAML: {exc}") from exc
+        data = _section(data, "", {"engagement", "authorized_by", "expires", "allow", "deny", "ports"})
+        allow = _section(data.get("allow"), "allow", {"hosts", "cidrs"})
+        deny = _section(data.get("deny"), "deny", {"hosts", "cidrs"})
 
         expires = data.get("expires")
-        expires_date = (
-            _dt.date.fromisoformat(str(expires)) if expires is not None else None
-        )
+        try:
+            expires_date = _dt.date.fromisoformat(str(expires)) if expires is not None else None
+        except ValueError as exc:
+            raise ScopeError(f"expires must be a date like 2027-01-31, not {expires!r}.") from exc
 
         scope = cls(
             engagement=str(data.get("engagement", "unnamed engagement")),
             authorized_by=str(data.get("authorized_by", "UNSPECIFIED")),
             expires=expires_date,
-            allow_hosts=[str(h).lower() for h in (allow.get("hosts") or [])],
-            allow_nets=[ipaddress.ip_network(str(c)) for c in (allow.get("cidrs") or [])],
-            deny_hosts=[str(h).lower() for h in (deny.get("hosts") or [])],
-            deny_nets=[ipaddress.ip_network(str(c)) for c in (deny.get("cidrs") or [])],
-            ports=[int(p) for p in (data.get("ports") or [])],
+            allow_hosts=_hosts(allow, "allow"),
+            allow_nets=_networks(allow, "allow"),
+            deny_hosts=_hosts(deny, "deny"),
+            deny_nets=_networks(deny, "deny"),
+            ports=_ports(data),
         )
+        for pattern in scope.allow_hosts:
+            labels = pattern.split(".")
+            if _WILDCARD.search(".".join(labels[-2:])):
+                raise ScopeError(
+                    f"allow.hosts: {pattern!r} is too wide. Name the domain, like '*.acme.example'."
+                )
         if not scope.allow_hosts and not scope.allow_nets:
             raise ScopeError(
                 "Scope file has no allowed hosts or CIDRs. Nothing is in scope."
@@ -242,11 +310,21 @@ class Scope:
             raise ScopeError(f"Target '{target}' resolves to a refused address: {reason}.")
 
     def summary(self) -> dict:
+        warnings = []
+        if self.expires is None:
+            warnings.append("The scope file has no 'expires' date, so the permission never ends.")
+        elif self._expired():
+            warnings.append(f"The permission ended on {self.expires}. Every tool refuses.")
+        if self.authorized_by == "UNSPECIFIED":
+            warnings.append("The scope file does not say who gave permission ('authorized_by').")
         return {
             "engagement": self.engagement,
             "authorized_by": self.authorized_by,
             "expires": self.expires.isoformat() if self.expires else None,
             "allow_hosts": self.allow_hosts,
             "allow_cidrs": [str(n) for n in self.allow_nets],
+            "deny_hosts": self.deny_hosts,
+            "deny_cidrs": [str(n) for n in self.deny_nets],
             "ports": self.ports or "any",
+            "warnings": warnings,
         }

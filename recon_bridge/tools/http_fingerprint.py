@@ -55,8 +55,8 @@ def http_fingerprint(ctx: Context, url: str) -> dict[str, Any]:
         **outcome(True, gaps),
         "final_status": page.status,
         "reachable": True,
-        "server": page.headers.get("server"),
-        "powered_by": page.headers.get("x-powered-by"),
+        "server": page.headers.get("server", "")[:200] or None,
+        "powered_by": page.headers.get("x-powered-by", "")[:200] or None,
         "title": title_match.group(1).strip()[:200] if title_match else None,
         "security_headers_present": (
             [h for h in _SECURITY_HEADERS if h in page.headers] if seen else None
