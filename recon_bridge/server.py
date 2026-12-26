@@ -133,6 +133,18 @@ async def check_exposure(domain: str, start_again: bool = False) -> str:
     return await _run_tool("check_exposure", domain=domain, start_again=start_again)
 
 
+async def exposure_report(domain: str) -> str:
+    """Write the report 'What an AI attacker sees first' of a finished
+    check_exposure: one HTML file to read and print, and one Markdown file, in the
+    reports folder. It sorts the findings by fixed rules, with a reason, a fix and
+    a source for each, and shows what changed since the check before. It sends
+    nothing to anyone.
+
+    domain: domain name, e.g. acme.example.
+    """
+    return await _run_tool("exposure_report", domain=domain)
+
+
 async def explain_scope() -> str:
     """Explain what this engagement authorizes: allowed hosts/CIDRs, the port
     allowlist, and the expiry. Performs no network action."""
@@ -180,6 +192,7 @@ def build_server() -> MCPServer:
     server.add_tool(http_fingerprint)
     server.add_tool(prove_ownership)
     server.add_tool(check_exposure)
+    server.add_tool(exposure_report)
     server.add_tool(explain_scope)
     server.add_tool(engagement_status)
     server.add_tool(next_steps)

@@ -105,16 +105,28 @@ def export_report(ctx: Context, path: str | None = None) -> dict[str, Any]:
     """
     markdown = ctx.engagement.report_markdown(ctx.scope.summary())
     out = Path(path or "recon-report.md")
-    reason = None
-    if out.suffix != ".md" or not out.resolve().is_relative_to(Path.cwd()):
-        reason = "A report must be a .md file inside the working folder."
-    elif out.exists() and not out.read_text(encoding="utf-8").startswith(REPORT_HEADING):
-        reason = f"{out} exists and is not a report, so it was left alone."
-    if reason:
+    if out.suffix != ".md":
         raise ctx.refuse(
-            tool="export_report", target=str(out), arguments={"path": path}, reason=reason
+            tool="export_report", target=str(out), arguments={"path": path},
+            reason="A report must be a .md file inside the working folder.",
         )
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(markdown, encoding="utf-8")
+    write_report(ctx, "export_report", {out: (REPORT_HEADING, markdown)})
     preview = "\n".join(markdown.splitlines()[:20])
     return {"path": str(out), "bytes": len(markdown), "preview": preview}
+
+
+def write_report(ctx: Context, tool: str, files: dict[Path, tuple[str, str]]) -> None:
+    """Write ``{path: (heading, text)}``. A file that exists is only replaced if it
+    starts with the same heading, so it is an earlier report. If one file is
+    refused, none is written."""
+    for out, (heading, _text) in files.items():
+        reason = None
+        if not out.resolve().is_relative_to(Path.cwd()):
+            reason = "A report must be inside the working folder."
+        elif out.exists() and not out.read_text(encoding="utf-8", errors="replace").startswith(heading):
+            reason = f"{out} exists and is not a report, so it was left alone."
+        if reason:
+            raise ctx.refuse(tool=tool, target=str(out), arguments={"path": str(out)}, reason=reason)
+    for out, (_heading, text) in files.items():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text, encoding="utf-8")

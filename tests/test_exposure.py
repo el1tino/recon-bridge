@@ -1,14 +1,13 @@
 """The exposure checks: find every planted problem, invent none, and do no harm."""
 
-import http.server
 import itertools
 import json
-import threading
 import time
 from urllib.parse import urlsplit
 
 import httpx
 import pytest
+from conftest import ALLOW, run_check
 
 from recon_bridge import context, exposure, ownership, practice
 from recon_bridge.context import ToolRefused
@@ -16,106 +15,6 @@ from recon_bridge.practice import Answer
 from recon_bridge.ratelimit import RateLimiter
 from recon_bridge.tools.check_exposure import check_exposure
 from recon_bridge.tools.prove_ownership import prove_ownership
-
-ALLOW = """
-    expires: "2099-01-01"
-    allow:
-      hosts: [{0}, "*.{0}"]
-      cidrs: [127.0.0.0/8]
-"""
-
-
-class Town:
-    """All sites of a company on one local web server, told apart by host name."""
-
-    def __init__(self, dns_server, monkeypatch):
-        self.sites: dict[str, practice.Site] = {}
-        self.requests: list[tuple[str, str, str, dict]] = []  # method, host, path, headers
-        self.certificates: object = []
-        self._dns = dns_server
-        town = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def _answer(self):
-                host = self.headers["Host"].split(":")[0]
-                town.requests.append((self.command, host, self.path, dict(self.headers)))
-                site = town.sites[host]
-                answer = site(self.path) if callable(site) else site.get(self.path, Answer("no", 404))
-                body = answer.body.encode() if isinstance(answer.body, str) else answer.body
-                self.send_response_only(answer.status)
-                headers = dict(answer.headers)
-                if headers.get("Location", "").startswith("http://"):  # keep to our own port
-                    parts = urlsplit(headers["Location"])
-                    headers["Location"] = f"http://{parts.hostname}:{town.port}{parts.path}"
-                for key, value in headers.items():
-                    self.send_header(key, value)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = do_OPTIONS = _answer
-
-            def version_string(self):
-                return "practice"
-
-            def log_message(self, *_args):
-                pass
-
-        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.port = self._server.server_address[1]
-        threading.Thread(target=self._server.serve_forever, args=(0.01,), daemon=True).start()
-        monkeypatch.setattr(exposure, "ADDRESSES", (f"http://{{host}}:{self.port}",))
-        monkeypatch.setattr(httpx, "get", self._certificate_log)
-
-    def move_in(self, company: dict) -> None:
-        self.sites.update(company)
-        for host in company:
-            self._dns.add(host, "127.0.0.1")
-        self.certificates = [{"name_value": host} for host in self.sites]
-
-    def _certificate_log(self, url, **_options):
-        assert httpx.URL(url).host == "crt.sh"
-        if isinstance(self.certificates, Exception):
-            raise self.certificates
-        return httpx.Response(200, json=self.certificates, request=httpx.Request("GET", url))
-
-    def paths(self, host: str) -> list[str]:
-        return [path for _, h, path, _ in self.requests if h == host]
-
-    def close(self):
-        self._server.shutdown()
-        self._server.server_close()
-
-
-@pytest.fixture
-def town(dns_server, monkeypatch):
-    made = Town(dns_server, monkeypatch)
-    yield made
-    made.close()
-
-
-@pytest.fixture
-def proved(bench, dns_server):
-    """A context with a valid DNS proof for ``domain``."""
-
-    def make(domain="acme.example", scope=None, **options):
-        b = bench(scope or ALLOW.format(domain), rate_per_min=1_000_000, **options)
-        record = prove_ownership(b.ctx, domain)
-        if record["status"] == "code_ready":
-            dns_server.records[(record["record_name"], "TXT")] = [f'"{record["record_value"]}"']
-            assert prove_ownership(b.ctx, domain)["status"] == "proved"
-        return b
-
-    return make
-
-
-def _run(b, domain="acme.example", **options):
-    for _ in range(200):
-        result = check_exposure(b.ctx, domain, **options)
-        options = {}
-        if result["status"] == "done":
-            return result
-    raise AssertionError("the check never finished")
 
 
 def _found(result):
@@ -140,7 +39,7 @@ def test_every_planted_problem_is_found_and_nothing_else(town, proved):
     town.move_in(practice.weak_company())
     assert len(practice.PLANTED) >= 15
 
-    result = _run(proved())
+    result = run_check(proved())
 
     assert _found(result) == practice.PLANTED
     assert len(result["findings"]) == len(practice.PLANTED)
@@ -150,7 +49,7 @@ def test_every_planted_problem_is_found_and_nothing_else(town, proved):
 def test_a_tidy_company_gets_no_findings(town, proved):
     town.move_in(practice.tidy_company())
 
-    result = _run(proved("tidy.example"), "tidy.example")
+    result = run_check(proved("tidy.example"), "tidy.example")
 
     assert result["findings"] == []
     assert result["outcome"] == "nothing_found"
@@ -165,7 +64,7 @@ def test_a_tidy_company_gets_no_findings(town, proved):
 
 def test_only_plain_slow_honest_requests(town, proved, network):
     town.move_in(practice.weak_company())
-    _run(proved())
+    run_check(proved())
 
     assert {method for method, *_ in town.requests} == {"GET"}
     assert all(headers["User-Agent"].startswith("recon-bridge/") for *_, headers in town.requests)
@@ -178,7 +77,7 @@ def test_only_plain_slow_honest_requests(town, proved, network):
 
 def test_the_page_that_cannot_exist_is_asked_for_before_any_check(town, proved):
     town.move_in(practice.tidy_company())
-    _run(proved("tidy.example"), "tidy.example")
+    run_check(proved("tidy.example"), "tidy.example")
     first, second = town.paths("www.tidy.example")[:2]
     assert first == "/"
     assert second not in exposure.LOOKS
@@ -196,7 +95,7 @@ def test_no_host_ever_gets_more_than_40_requests(town, proved):
 
     town.move_in({"acme.example": maze})
 
-    result = _run(proved())
+    result = run_check(proved())
 
     assert len(town.paths("acme.example")) == 40
     assert "40 requests" in _gaps(result)
@@ -245,7 +144,7 @@ def test_no_secret_is_kept_anywhere(town, proved, tmp_path):
     town.move_in(practice.weak_company())
 
     b = proved()
-    result = _run(b)
+    result = run_check(b)
 
     written = {p.name: p.read_text() for p in tmp_path.rglob("*") if p.is_file()}
     assert {"audit.jsonl", "engagement.json"} <= set(written)
@@ -260,7 +159,7 @@ def test_no_secret_is_kept_anywhere(town, proved, tmp_path):
 
 def test_only_long_secrets_show_their_last_four_characters(town, proved):
     town.move_in(practice.weak_company())
-    leaks = [f for f in _run(proved())["findings"] if f["kind"] == "leaked_secret"]
+    leaks = [f for f in run_check(proved())["findings"] if f["kind"] == "leaked_secret"]
     shown = {f["type"]: f.get("ends_with") for f in leaks}
     assert shown == {
         "Stripe secret key": practice.STRIPE_KEY[-4:],
@@ -285,7 +184,7 @@ def test_private_files_are_only_read_as_far_as_needed(town, proved, monkeypatch)
     company = {"acme.example": {"/": Answer("hi"), "/backup.sql": Answer("-- MySQL dump\n" + "x" * 300_000)}}
     town.move_in(company)
 
-    assert ("private_file", "acme.example", "/backup.sql") in _found(_run(proved()))
+    assert ("private_file", "acme.example", "/backup.sql") in _found(run_check(proved()))
     assert sizes["/backup.sql"] <= 4096
 
 
@@ -297,7 +196,7 @@ def test_text_from_the_website_is_short_marked_and_harmless(town, proved):
     town.move_in({"acme.example": {"/": Answer("<p>hi</p>", headers={"Server": evil})}})
 
     b = proved()
-    (finding,) = _run(b)["findings"]
+    (finding,) = run_check(b)["findings"]
 
     assert finding["from_website"].startswith("Evil/1.0")
     assert len(finding["from_website"]) <= 100
@@ -313,7 +212,7 @@ def test_a_broken_certificate_log_is_reported_and_the_rest_goes_on(town, proved)
     town.move_in(practice.weak_company())
     town.certificates = httpx.ConnectError("no route")
 
-    result = _run(proved())
+    result = run_check(proved())
 
     assert "crt.sh" in _gaps(result)
     # www is tried anyway, because almost every company has it.
@@ -325,13 +224,13 @@ def test_names_from_an_earlier_search_are_used_too(town, proved):
     town.certificates = httpx.ConnectError("no route")
     b = proved()
     b.ctx.engagement.record_subdomains("acme.example", ["vpn.acme.example"])
-    assert ("forgotten_system", "vpn.acme.example", "/") in _found(_run(b))
+    assert ("forgotten_system", "vpn.acme.example", "/") in _found(run_check(b))
 
 
 def test_a_site_that_refuses_us_could_not_be_checked(town, proved):
     town.move_in({"acme.example": lambda path: Answer("Access denied", 403)})
 
-    result = _run(proved())
+    result = run_check(proved())
 
     assert result["outcome"] == "could_not_check"
     assert "403" in _gaps(result)
@@ -343,7 +242,7 @@ def test_a_site_in_trouble_is_left_alone(town, proved, status):
     answers = iter([200, 404, status])
     town.move_in({"acme.example": lambda path: Answer("x", next(answers, status))})
 
-    result = _run(proved())
+    result = run_check(proved())
 
     assert len(town.requests) == 3
     assert str(status) in _gaps(result)
@@ -352,7 +251,7 @@ def test_a_site_in_trouble_is_left_alone(town, proved, status):
 def test_a_host_that_does_not_answer_could_not_be_checked(town, proved, dns_server, monkeypatch):
     town.move_in({"acme.example": {}})
     monkeypatch.setattr(exposure, "ADDRESSES", ("http://{host}:1",))
-    result = _run(proved())
+    result = run_check(proved())
     assert result["outcome"] == "could_not_check"
     assert "acme.example" in _gaps(result)
 
@@ -361,7 +260,7 @@ def test_a_broken_name_server_could_not_be_checked(town, proved, dns_server):
     town.move_in({"acme.example": {}, "app.acme.example": {}})
     b = proved()
     dns_server.broken.add("app.acme.example")
-    assert "app.acme.example" in _gaps(_run(b))
+    assert "app.acme.example" in _gaps(run_check(b))
 
 
 def test_a_test_system_with_a_bad_certificate_still_counts_as_forgotten(
@@ -379,7 +278,7 @@ def test_a_test_system_with_a_bad_certificate_still_counts_as_forgotten(
     town.certificates = [{"name_value": "test.acme.example"}]
     monkeypatch.setattr(exposure, "ADDRESSES", (f"https://{{host}}:{site.port}",))
 
-    result = _run(proved())
+    result = run_check(proved())
 
     assert ("forgotten_system", "test.acme.example", "/") in _found(result)
     assert "certificate" in _gaps(result)
@@ -390,13 +289,13 @@ def test_a_very_large_script_is_reported_as_partly_read(town, proved, monkeypatc
     monkeypatch.setattr(exposure, "SCRIPT_BYTES", 1000)
     page = "<script src='/big.js'></script>"
     town.move_in({"acme.example": {"/": Answer(page), "/big.js": Answer("a" * 5000)}})
-    assert "big.js" in _gaps(_run(proved()))
+    assert "big.js" in _gaps(run_check(proved()))
 
 
 def test_more_scripts_than_we_read_are_mentioned(town, proved):
     page = "".join(f"<script src='/{n}.js'></script>" for n in range(9))
     town.move_in({"acme.example": {"/": Answer(page)}})
-    assert "4 more JavaScript files" in _gaps(_run(proved()))
+    assert "4 more JavaScript files" in _gaps(run_check(proved()))
 
 
 # --- staying inside the lines --------------------------------------------------------------
@@ -422,7 +321,7 @@ def test_denied_and_unlisted_hosts_are_not_contacted(town, proved):
         deny:
           hosts: [test.acme.example]
     """
-    result = _run(proved(scope=scope))
+    result = run_check(proved(scope=scope))
     assert {host for _, host, _, _ in town.requests} == {"acme.example", "www.acme.example"}
     assert "scope file" in _gaps(result)
 
@@ -434,7 +333,7 @@ def test_an_outside_service_is_only_noted(town, proved, web, dns_server):
     dns_server.add("acme.desk.example", "127.0.0.2")
     town.certificates = [{"name_value": "help.acme.example"}]
 
-    result = _run(proved())
+    result = run_check(proved())
 
     host = next(h for h in result["hosts"] if h["host"] == "help.acme.example")
     assert host["state"] == "dns_only"
@@ -445,7 +344,7 @@ def test_an_outside_service_is_only_noted(town, proved, web, dns_server):
 
 def test_a_script_from_another_company_is_not_read(town, proved, network):
     town.move_in(practice.weak_company())
-    result = _run(proved())
+    result = run_check(proved())
     assert "elsewhere.example" not in json.dumps(result)
     assert network.hosts == {"127.0.0.1"}
 
@@ -454,7 +353,7 @@ def test_a_script_on_a_sister_host_is_read(town, proved):
     code = f'var k="{practice.STRIPE_KEY}"'
     page = f"<script src='http://static.acme.example:{town.port}/a.js'></script>"
     town.move_in({"acme.example": {"/": Answer(page)}, "static.acme.example": {"/a.js": Answer(code)}})
-    found = _found(_run(proved()))
+    found = _found(run_check(proved()))
     assert ("leaked_secret:Stripe secret key", "static.acme.example", "/a.js") in found
 
 
@@ -468,7 +367,7 @@ def test_a_file_proof_checks_only_that_host(town, bench, monkeypatch):
     assert prove_ownership(b.ctx, "www.acme.example", method="file")["status"] == "proved"
     town.requests.clear()
 
-    result = _run(b, "www.acme.example")
+    result = run_check(b, "www.acme.example")
 
     assert {host for _, host, _, _ in town.requests} == {"www.acme.example"}
     assert "only www.acme.example" in _gaps(result)
@@ -513,7 +412,7 @@ def test_it_works_in_turns_and_survives_a_restart(town, proved, monkeypatch):
 def test_a_finished_check_is_shown_again_without_new_requests(town, proved):
     town.move_in(practice.weak_company())
     b = proved()
-    first = _run(b)
+    first = run_check(b)
     count = len(town.requests)
     again = check_exposure(b.ctx, "acme.example")
     assert again["findings"] == first["findings"]
@@ -523,16 +422,16 @@ def test_a_finished_check_is_shown_again_without_new_requests(town, proved):
 def test_starting_again_forgets_the_old_answers(town, proved):
     town.move_in(practice.weak_company())
     b = proved()
-    _run(b)
+    run_check(b)
     town.sites["www.acme.example"] = {"/": Answer("clean")}
-    result = _run(b, start_again=True)
+    result = run_check(b, start_again=True)
     assert not any(host == "www.acme.example" for _, host, _ in _found(result))
 
 
 def test_too_many_hosts_are_not_checked_silently(town, proved, monkeypatch):
     monkeypatch.setattr(exposure, "MAX_HOSTS", 3)
     town.move_in(practice.weak_company())
-    result = _run(proved())
+    result = run_check(proved())
     assert len(result["hosts"]) == 3
     assert "6 more" in _gaps(result)
     # The own domain first, then names that look forgotten.
@@ -542,7 +441,7 @@ def test_too_many_hosts_are_not_checked_silently(town, proved, monkeypatch):
 def test_the_task_tree_knows_about_it(town, proved):
     town.move_in(practice.weak_company())
     b = proved()
-    result = _run(b)
+    result = run_check(b)
     exposed = [f for f in b.ctx.engagement.findings if f.category == "exposure"]
     assert len(exposed) == len(result["findings"])
     task = next(t for t in b.ctx.engagement.tasks if t.title == "Exposure check of acme.example")
@@ -553,7 +452,7 @@ def test_an_earlier_port_scan_is_shown_but_never_started(town, proved):
     town.move_in({"acme.example": {}})
     b = proved()
     b.ctx.engagement.record_ports("acme.example", [{"port": 22, "service": "ssh"}])
-    (host,) = _run(b)["hosts"]
+    (host,) = run_check(b)["hosts"]
     assert host["open_ports"] == [22]
 
 
@@ -578,7 +477,7 @@ def test_the_limit_is_the_one_in_the_brief():
 
 def _one_site(town, proved, site, **more_sites):
     town.move_in({"acme.example": site, **more_sites})
-    return _run(proved())
+    return run_check(proved())
 
 
 def _login_page(_path=""):
@@ -698,7 +597,7 @@ def test_permission_for_the_names_below_a_domain_is_enough(town, proved):
           hosts: ["*.acme.example"]
           cidrs: [127.0.0.0/8]
     """
-    result = _run(proved(scope=scope))
+    result = run_check(proved(scope=scope))
     assert "acme.example" not in {host for _, host, _, _ in town.requests}
     assert ("private_file", "www.acme.example", "/.env") in _found(result)
     assert "does not allow this name itself" in _gaps(result)
@@ -732,7 +631,7 @@ def test_a_whole_check_is_spread_out_and_never_refused_for_speed(town, bench, dn
     dns_server.records[(record["record_name"], "TXT")] = [f'"{record["record_value"]}"']
     prove_ownership(b.ctx, "acme.example")
 
-    result = _run(b)
+    result = run_check(b)
 
     assert result["could_not_check"] == []
     assert len(sent) > 25
@@ -757,7 +656,7 @@ def test_a_host_with_an_internal_address_does_not_stop_the_rest(town, proved, ne
     town.move_in({"acme.example": {}, "www.acme.example": {"/": Answer("hi"), "/login": _login_page()}})
     town._dns.add("dev.acme.example", "10.0.0.5")
     town.certificates.append({"name_value": "dev.acme.example"})
-    result = _run(proved())
+    result = run_check(proved())
     assert ("login_page", "www.acme.example", "/login") in _found(result)
     assert "dev.acme.example" in _gaps(result)
     assert "10.0.0.5" not in network.hosts

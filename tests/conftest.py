@@ -14,6 +14,7 @@ import socket
 import textwrap
 import threading
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 import dns.flags
 import dns.message
@@ -21,14 +22,19 @@ import dns.rcode
 import dns.rdatatype
 import dns.resolver
 import dns.rrset
+import httpx
 import pytest
 
+from recon_bridge import exposure, practice
 from recon_bridge.audit import AuditLog
 from recon_bridge.config import Config
 from recon_bridge.context import Context
 from recon_bridge.engagement import Engagement
+from recon_bridge.practice import Answer
 from recon_bridge.ratelimit import RateLimiter
 from recon_bridge.scope import Scope
+from recon_bridge.tools.check_exposure import check_exposure
+from recon_bridge.tools.prove_ownership import prove_ownership
 
 # --- tripwire -----------------------------------------------------------------
 
@@ -248,3 +254,106 @@ def bench(tmp_path):
         return Bench(ctx, config.audit_log_path)
 
     return build
+
+
+# --- a whole company to check --------------------------------------------------
+
+ALLOW = """
+    expires: "2099-01-01"
+    allow:
+      hosts: [{0}, "*.{0}"]
+      cidrs: [127.0.0.0/8]
+"""
+
+
+class Town:
+    """All sites of a company on one local web server, told apart by host name."""
+
+    def __init__(self, dns_server, monkeypatch):
+        self.sites: dict[str, practice.Site] = {}
+        self.requests: list[tuple[str, str, str, dict]] = []  # method, host, path, headers
+        self.certificates: object = []
+        self._dns = dns_server
+        town = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _answer(self):
+                host = self.headers["Host"].split(":")[0]
+                town.requests.append((self.command, host, self.path, dict(self.headers)))
+                site = town.sites[host]
+                answer = site(self.path) if callable(site) else site.get(self.path, Answer("no", 404))
+                body = answer.body.encode() if isinstance(answer.body, str) else answer.body
+                self.send_response_only(answer.status)
+                headers = dict(answer.headers)
+                if headers.get("Location", "").startswith("http://"):  # keep to our own port
+                    parts = urlsplit(headers["Location"])
+                    headers["Location"] = f"http://{parts.hostname}:{town.port}{parts.path}"
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = do_OPTIONS = _answer
+
+            def version_string(self):
+                return "practice"
+
+            def log_message(self, *_args):
+                pass
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self._server.server_address[1]
+        threading.Thread(target=self._server.serve_forever, args=(0.01,), daemon=True).start()
+        monkeypatch.setattr(exposure, "ADDRESSES", (f"http://{{host}}:{self.port}",))
+        monkeypatch.setattr(httpx, "get", self._certificate_log)
+
+    def move_in(self, company: dict) -> None:
+        self.sites.update(company)
+        for host in company:
+            self._dns.add(host, "127.0.0.1")
+        self.certificates = [{"name_value": host} for host in self.sites]
+
+    def _certificate_log(self, url, **_options):
+        assert httpx.URL(url).host == "crt.sh"
+        if isinstance(self.certificates, Exception):
+            raise self.certificates
+        return httpx.Response(200, json=self.certificates, request=httpx.Request("GET", url))
+
+    def paths(self, host: str) -> list[str]:
+        return [path for _, h, path, _ in self.requests if h == host]
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+
+
+@pytest.fixture
+def town(dns_server, monkeypatch):
+    made = Town(dns_server, monkeypatch)
+    yield made
+    made.close()
+
+
+@pytest.fixture
+def proved(bench, dns_server):
+    """A context with a valid DNS proof for ``domain``."""
+
+    def make(domain="acme.example", scope=None, **options):
+        b = bench(scope or ALLOW.format(domain), rate_per_min=1_000_000, **options)
+        record = prove_ownership(b.ctx, domain)
+        if record["status"] == "code_ready":
+            dns_server.records[(record["record_name"], "TXT")] = [f'"{record["record_value"]}"']
+            assert prove_ownership(b.ctx, domain)["status"] == "proved"
+        return b
+
+    return make
+
+
+def run_check(b, domain="acme.example", **options):
+    for _ in range(200):
+        result = check_exposure(b.ctx, domain, **options)
+        options = {}
+        if result["status"] == "done":
+            return result
+    raise AssertionError("the check never finished")

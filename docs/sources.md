@@ -1,7 +1,7 @@
 # What the sources really say
 
-The planned report, "What an AI attacker sees first", must name a source for
-every finding. This page links each planned check to three public documents.
+The report "What an AI attacker sees first" names a source for every finding.
+This page links each check to three public documents.
 All three were read in full on 26 December 2026.
 
 - **FBI**: [FLASH-20261113-001](https://www.ic3.gov/CSA/2026/261113.pdf), 13 November 2026

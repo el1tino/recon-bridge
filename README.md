@@ -55,7 +55,7 @@ Three ideas do most of the work:
 | `port_scan` | TCP port/service scan — `nmap -sV` when installed, else a built-in Python TCP-connect scan | Active |
 | `http_fingerprint` | A GET to an in-scope URL, following redirects only inside the scope: status, server banner, title, security-header posture, redirects | Low |
 
-`prove_ownership` and `check_exposure` belong together. See
+`prove_ownership`, `check_exposure` and `exposure_report` belong together. See
 [Proof of ownership](#proof-of-ownership) and [Exposure check](#exposure-check).
 
 Every recon result has an `outcome`: `found`, `nothing_found` or
@@ -202,7 +202,21 @@ characters if it has 16 or more. Never the content of a private file.
   there is nothing to find.
 - `could_not_check` lists every part that did not work. Read it.
 
-It does not sort the findings or explain how to fix them yet.
+### The report
+
+`exposure_report` writes "What an AI attacker sees first" about a finished check:
+one HTML file to read and print, and the same text as Markdown. Both go in the
+`reports/` folder, which git ignores.
+
+- Three levels: **Fix today**, **Fix soon** and **Good to know**.
+  [Fixed rules](docs/sorting.md) decide this, not an AI model.
+- Each finding has a reason, a fix, how sure we are, a date and a source.
+  [docs/sources.md](docs/sources.md) shows what the sources really say, and where
+  they support a check only partly.
+- It always has a part called "What we could not check".
+- There is no total score, because we only see a small part.
+- After a second check (`start_again`) it shows what is new, fixed and still open.
+  A problem is only called fixed if we looked at the same place again.
 
 ---
 
@@ -350,14 +364,10 @@ every push.
 
 ## Roadmap ideas
 
-- Next: a readable report of the exposure check, sorted, with a source and a fix
-  for each finding.
-  [docs/sources.md](docs/sources.md) lists the planned checks and what public
-  warnings really say about each one
 - TLS/certificate inspection tool, feeding findings into the same tree
 - Per-engagement audit log paths keyed off the scope file
 - A `prioritize` control that ranks the to-do by likely exposure
-- Richer report formats (HTML, or a findings export for a reporting pipeline)
+- A findings export for a reporting pipeline
 
 ---
 

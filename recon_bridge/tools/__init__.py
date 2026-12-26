@@ -21,6 +21,7 @@ from .engagement_tools import (
     next_steps,
     record_finding,
 )
+from .exposure_report import exposure_report
 from .http_fingerprint import http_fingerprint
 from .port_scan import port_scan
 from .prove_ownership import prove_ownership
@@ -162,6 +163,23 @@ REGISTRY: list[ToolSpec] = [
                     "type": "boolean",
                     "description": "Forget the earlier check and start a new one. Default: false.",
                 },
+            },
+            "required": ["domain"],
+        },
+    ),
+    ToolSpec(
+        name="exposure_report",
+        description=(
+            "Write the report 'What an AI attacker sees first' of a finished check_exposure: one HTML "
+            "file to read and print, and one Markdown file, in the reports folder. It sorts the "
+            "findings by fixed rules, with a reason, a fix and a source for each, and shows what "
+            "changed since the check before. It sends nothing to anyone."
+        ),
+        fn=exposure_report,
+        parameters={
+            "type": "object",
+            "properties": {
+                "domain": {"type": "string", "description": "Domain name, e.g. acme.example."},
             },
             "required": ["domain"],
         },

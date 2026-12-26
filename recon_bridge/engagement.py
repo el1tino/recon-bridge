@@ -43,6 +43,9 @@ if TYPE_CHECKING:  # avoid a runtime import cycle; Scope is only used for typing
 
 REPORT_HEADING = "# Recon report"
 
+# The levels of the exposure report in the words of the task tree.
+_SEVERITY = {"Fix today": "high", "Fix soon": "medium", "Good to know": "low"}
+
 # In the order to try them.
 _WEB_PORTS = (443, 80, 8443, 8080, 8000, 8888)
 
@@ -50,7 +53,7 @@ _WEB_PORTS = (443, 80, 8443, 8080, 8000, 8888)
 _MARKDOWN = re.compile(r"([\\`*_|~])")
 
 
-def _plain(text: Any) -> str:
+def plain(text: Any) -> str:
     """Make text safe to show in the report: one line, not too long, and with no
     working Markdown or HTML. Much of it comes from the target."""
     line = " ".join(str(text).split())
@@ -318,7 +321,9 @@ class Engagement:
             )
             self.save()
 
-    def record_exposure(self, domain: str, findings: list[dict[str, Any]], problem: str = "") -> None:
+    def record_exposure(
+        self, domain: str, findings: list[tuple[str, dict[str, Any]]], problem: str = ""
+    ) -> None:
         """Record a finished exposure check. It replaces the earlier one, so a
         problem that is gone does not stay in the list."""
         with self._lock:
@@ -326,13 +331,12 @@ class Engagement:
                 f for f in self.findings
                 if f.category != "exposure" or f.detail.get("checked_domain") != domain
             ]
-            for found in findings:
-                kind = f": {found['type']}" if "type" in found else ""
+            for level, found in findings:
                 ending = f", ends with {found['ends_with']}" if "ends_with" in found else ""
                 self.add_finding(
                     category="exposure", target=found["host"],
-                    title=f"{found['what']}{kind}{ending} ({found['place']})",
-                    source_tool="check_exposure",
+                    title=f"{found['what']}{ending} ({found['place']})",
+                    source_tool="check_exposure", severity=_SEVERITY[level],
                     detail={"checked_domain": domain, **found},
                 )
             self._log_step(
@@ -431,9 +435,9 @@ class Engagement:
         """Render the tree as a Markdown recon report (the roadmap's export)."""
         with self._lock:
             lines: list[str] = []
-            lines.append(f"{REPORT_HEADING} — {_plain(scope_summary.get('engagement', 'engagement'))}")
+            lines.append(f"{REPORT_HEADING} — {plain(scope_summary.get('engagement', 'engagement'))}")
             lines.append("")
-            lines.append(f"- **Authorized by:** {_plain(scope_summary.get('authorized_by', 'UNSPECIFIED'))}")
+            lines.append(f"- **Authorized by:** {plain(scope_summary.get('authorized_by', 'UNSPECIFIED'))}")
             lines.append(f"- **Scope expires:** {scope_summary.get('expires') or 'n/a'}")
             lines.append(f"- **Started:** {self.started}")
             lines.append(f"- **Generated:** {_now()}")
@@ -448,21 +452,21 @@ class Engagement:
                     ips = ", ".join(info.get("ips") or []) or "—"
                     ports = ", ".join(str(p) for p in info.get("ports") or []) or "—"
                     fp = "yes" if info.get("fingerprinted") else "no"
-                    alias = _plain(" → ".join(info.get("points_to") or [])) or "—"
-                    lines.append(f"| {_plain(host)} | {alias} | {_plain(ips)} | {ports} | {fp} |")
+                    alias = plain(" → ".join(info.get("points_to") or [])) or "—"
+                    lines.append(f"| {plain(host)} | {alias} | {plain(ips)} | {ports} | {fp} |")
             else:
                 lines.append("_No assets recorded yet._")
             lines.append("")
 
             lines.append("## Findings")
             lines.append("")
-            notable = [f for f in self.findings if f.severity != "info" or f.category == "exposure"]
+            notable = [f for f in self.findings if f.severity != "info"]
             if notable:
                 lines.append("| Severity | Target | Finding | Tool |")
                 lines.append("| --- | --- | --- | --- |")
                 order = {"high": 0, "medium": 1, "low": 2, "info": 3}
                 for f in sorted(notable, key=lambda x: order.get(x.severity, 9)):
-                    target, title = _plain(f.target), _plain(f.title)
+                    target, title = plain(f.target), plain(f.title)
                     lines.append(f"| {f.severity} | {target} | {title} | {f.source_tool} |")
             else:
                 lines.append("_No notable (low/medium/high) findings recorded._")
@@ -474,7 +478,7 @@ class Engagement:
             if failed:
                 lines.append("These steps did not work. That is not the same as finding nothing.")
                 lines.append("")
-                lines.extend(f"- {_plain(t.title)} — {_plain(t.detail)}" for t in failed)
+                lines.extend(f"- {plain(t.title)} — {plain(t.detail)}" for t in failed)
             else:
                 lines.append("_Every step that ran gave an answer._")
             lines.append("")
@@ -489,7 +493,7 @@ class Engagement:
                 lines.append(f"### {phase.capitalize()}")
                 for t in tasks:
                     mark = {"done": "x", "could_not_check": "!"}.get(t.status, " ")
-                    suffix = f" — {_plain(t.detail)}" if t.detail else ""
-                    lines.append(f"- [{mark}] {_plain(t.title)}{suffix}")
+                    suffix = f" — {plain(t.detail)}" if t.detail else ""
+                    lines.append(f"- [{mark}] {plain(t.title)}{suffix}")
                 lines.append("")
             return "\n".join(lines).rstrip() + "\n"

@@ -37,9 +37,9 @@ def check_exposure(ctx: Context, domain: str, start_again: bool = False) -> dict
 
 def _work(ctx: Context, name: str, arguments: dict[str, Any], start_again: bool) -> dict[str, Any]:
     states = ctx.engagement.exposure
-    state = states.get(name)
+    state = exposure.saved(ctx, name)
     if state is None or start_again:
-        state = exposure.new_state()
+        state = exposure.new_state(old=state)
     locked = ctx.for_report(state["requests"])
 
     # Permission for "*.acme.example" is enough to look for names below it.
