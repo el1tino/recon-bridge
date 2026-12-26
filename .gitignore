@@ -10,6 +10,7 @@ scope.yml
 # Engagement state and generated reports name real targets — keep them private.
 engagement.json*
 recon-report.md
+reports/
 
 # Working notes and personal settings stay on this machine.
 BRIEF.local.md

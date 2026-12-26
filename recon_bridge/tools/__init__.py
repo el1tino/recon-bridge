@@ -83,7 +83,7 @@ REGISTRY: list[ToolSpec] = [
                 "ports": {
                     "type": "array",
                     "items": {"type": "integer"},
-                    "description": "Optional explicit port list; defaults to a common set.",
+                    "description": "Optional explicit port list; defaults to the ports in the scope file, or a common set.",
                 },
                 "service_detection": {
                     "type": "boolean",
@@ -163,7 +163,7 @@ REGISTRY: list[ToolSpec] = [
         name="export_report",
         description=(
             "Render the engagement task tree as a Markdown recon report and write "
-            "it to disk (default ./recon-report.md)."
+            "it to disk (default ./recon-report.md). Only a .md file inside the working folder."
         ),
         fn=export_report,
         parameters={

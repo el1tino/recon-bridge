@@ -83,7 +83,8 @@ async def port_scan(
     detection when installed, else a Python TCP-connect scan of common ports.
 
     target: hostname or IP in scope.
-    ports: optional explicit port list; omit for a common-ports default.
+    ports: optional explicit port list; omit to use the ports in the scope file,
+        or a common set if it lists none.
     service_detection: attempt service/version detection (nmap only).
     """
     return await _run_tool(
@@ -138,7 +139,7 @@ async def record_finding(
 
 async def export_report(path: str | None = None) -> str:
     """Render the engagement task tree as a Markdown recon report on disk
-    (default ./recon-report.md)."""
+    (default ./recon-report.md). Only a .md file inside the working folder."""
     return await _run_tool("export_report", path=path)
 
 

@@ -9,21 +9,25 @@ reaching outside its authorization.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import httpx
 
 from ..context import Context
 from ..outcome import gap, outcome
-from ..scope import ScopeError
 
 _CRT_SH = "https://crt.sh/"
+_HOST_NAME = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)+")
 
 
 def subdomain_enum(ctx: Context, domain: str) -> dict[str, Any]:
+    # The search asks crt.sh and sends nothing to the domain itself, so permission
+    # for "*.acme.example" is enough to look for names below acme.example.
+    domain = domain.lower().rstrip(".")
     with ctx.guard(
         tool="subdomain_enum",
-        target=domain,
+        target=domain if ctx.scope.allows(domain) else f"*.{domain}",
         arguments={"domain": domain, "source": "crt.sh"},
     ) as record:
         if ctx.config.dry_run:
@@ -39,14 +43,8 @@ def subdomain_enum(ctx: Context, domain: str) -> dict[str, Any]:
             ctx.engagement.record_failure("subdomain_enum", domain, f"crt.sh: {why}")
             return {"domain": domain, **answer, "subdomains": [], "dropped_out_of_scope": 0}
 
-        in_scope: list[str] = []
-        out_of_scope = 0
-        for name in sorted(names):
-            try:
-                ctx.scope.enforce(name)
-                in_scope.append(name)
-            except ScopeError:
-                out_of_scope += 1
+        in_scope = [name for name in sorted(names) if ctx.scope.allows(name)]
+        out_of_scope = len(names) - len(in_scope)
 
         answer = outcome(bool(in_scope), [])
         record.complete(
@@ -93,6 +91,8 @@ def _query_crtsh(domain: str) -> set[str]:
     for row in rows:
         for line in row.get("name_value", "").splitlines():
             line = line.strip().lstrip("*.").lower()
+            if not _HOST_NAME.fullmatch(line):
+                continue  # anyone can put text in a public log
             if line == domain or line.endswith(f".{domain}"):
                 names.add(line)
     return names

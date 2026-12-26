@@ -30,7 +30,7 @@ def port_scan(
     ports: list[int] | None = None,
     service_detection: bool = True,
 ) -> dict[str, Any]:
-    scan_ports = ports or _COMMON_PORTS
+    scan_ports = ports or ctx.scope.ports or _COMMON_PORTS
 
     # Enforce scope on the target and each requested port up front. If a
     # specific port is out of scope we refuse the whole call rather than

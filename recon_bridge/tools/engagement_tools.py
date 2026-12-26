@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ..context import Context
+from ..engagement import REPORT_HEADING
 
 
 def explain_scope(ctx: Context) -> dict[str, Any]:
@@ -92,9 +93,22 @@ def export_report(ctx: Context, path: str | None = None) -> dict[str, Any]:
     """Render the task tree as a Markdown recon report and write it to disk.
 
     Defaults to ./recon-report.md. Returns the path plus a short preview.
+
+    A model picks the path, and it may have read a hostile web page. So the file
+    must be Markdown inside the working folder, and must not replace anything
+    that is not itself a report.
     """
     markdown = ctx.engagement.report_markdown(ctx.scope.summary())
-    out = Path(path) if path else Path("recon-report.md")
+    out = Path(path or "recon-report.md")
+    reason = None
+    if out.suffix != ".md" or not out.resolve().is_relative_to(Path.cwd()):
+        reason = "A report must be a .md file inside the working folder."
+    elif out.exists() and not out.read_text(encoding="utf-8").startswith(REPORT_HEADING):
+        reason = f"{out} exists and is not a report, so it was left alone."
+    if reason:
+        raise ctx.refuse(
+            tool="export_report", target=str(out), arguments={"path": path}, reason=reason
+        )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(markdown, encoding="utf-8")
     preview = "\n".join(markdown.splitlines()[:20])

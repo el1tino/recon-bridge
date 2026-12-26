@@ -70,7 +70,7 @@ no network:
 | `engagement_status` | Show discovered assets, findings by severity, and the pending to-do (`todo`) |
 | `next_steps` | Suggest the next **in-scope** recon actions from current findings (`next`) |
 | `record_finding` | Jot a manual observation into the tree |
-| `export_report` | Render the tree as a Markdown recon report |
+| `export_report` | Write the tree as a Markdown recon report, inside the working folder only. Use the `reports/` folder for extra names; git ignores it |
 
 `nmap` is optional: if it is not installed, `port_scan` falls back to a pure-Python
 connect scan of a common-ports list, so the toolkit runs anywhere. Install `nmap`
@@ -111,7 +111,8 @@ ground truth and acts on nothing outside it. See
   match one label.
 - `deny.*` — always wins over allow; carve out anything you must not touch. Here a
   wildcard covers every level below it.
-- `ports` — optional; if present, `port_scan` refuses ports outside the list.
+- `ports` — optional; if present, `port_scan` refuses ports outside the list, and
+  scans exactly this list when you name no ports.
 - `expires` — after this date, every tool refuses until you renew authorization.
 
 Protected ranges (loopback, RFC1918 private space, link-local, and the cloud

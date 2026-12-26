@@ -39,7 +39,16 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:  # avoid a runtime import cycle; Scope is only used for typing
     from .scope import Scope
 
-_WEB_PORTS = {80, 443, 8080, 8443, 8000, 8888}
+REPORT_HEADING = "# Recon report"
+
+# In the order to try them.
+_WEB_PORTS = (443, 80, 8443, 8080, 8000, 8888)
+
+
+def _web_address(host: str, port: int) -> str:
+    scheme = "https" if port in (443, 8443) else "http"
+    name = f"[{host}]" if ":" in host else host
+    return f"{scheme}://{name}" + ("" if port in (80, 443) else f":{port}")
 
 
 def _now() -> str:
@@ -295,62 +304,53 @@ class Engagement:
         materialised as a *pending* task so it shows up in ``todo`` until a tool
         completes the matching step.
         """
-        from .scope import ScopeError  # local import avoids a module cycle
-
         suggestions: list[dict[str, str]] = []
 
-        def in_scope(host: str) -> bool:
-            try:
-                scope.enforce(host)
-                return True
-            except ScopeError:
-                return False
-
-        def add(tool: str, target: str, why: str, phase: str, title: str) -> None:
+        def add(tool: str, target: str, why: str, step_target: str | None = None) -> None:
             suggestions.append({"tool": tool, "target": target, "why": why})
-            self.log_task(phase=phase, origin="suggested", title=title, status="pending", detail=why)
+            self._log_step(tool, step_target or target, status="pending", detail=why)
 
         with self._lock:
-            # Cold start: nothing discovered yet. Seed from the scope's own hosts.
-            if not self.assets:
-                for host in scope.allow_hosts:
-                    if "*" in host:
-                        apex = host.lstrip("*.")
-                        add("subdomain_enum", apex,
-                            "No assets discovered yet; enumerate the apex from CT logs.",
-                            "discovery", f"Enumerate subdomains of {apex}")
-                    else:
-                        add("dns_lookup", host,
-                            "No assets discovered yet; resolve this in-scope host.",
-                            "discovery", f"DNS lookup for {host}")
-                if suggestions:
-                    self.save()
-                    return suggestions
+            failed = {t.title for t in self.tasks if t.status == "could_not_check"}
+            for pattern in scope.allow_hosts:
+                if not pattern.startswith("*."):
+                    if not self.assets:
+                        add("dns_lookup", pattern,
+                            "No assets discovered yet; resolve this in-scope host.")
+                    continue
+                apex = pattern[2:]
+                if not self.assets:
+                    add("subdomain_enum", apex,
+                        "No assets discovered yet; enumerate the apex from CT logs.")
+                elif _STEPS["subdomain_enum"][1].format(apex) in failed:
+                    add("subdomain_enum", apex, "The last search did not work; try it again.")
 
             for host, info in sorted(self.assets.items()):
-                if not in_scope(host):
+                if not scope.allows(host):
                     continue
                 if not info.get("resolved"):
                     add("dns_lookup", host,
-                        "Asset not yet resolved; DNS maps it to addresses and reveals mail/NS records.",
-                        "discovery", f"DNS lookup for {host}")
+                        "Asset not yet resolved; DNS maps it to addresses and reveals mail/NS records.")
                 scanned = info.get("scanned", bool(info.get("ports")))
                 if not scanned:
                     add("port_scan", host,
-                        "No port data yet; enumerate exposed TCP services.",
-                        "enumeration", f"Port scan {host}")
-                web_ports = [p for p in info.get("ports", []) if p in _WEB_PORTS]
-                if not info.get("fingerprinted") and (web_ports or not scanned):
-                    scheme = "https" if 443 in web_ports or not scanned else "http"
-                    add("http_fingerprint", f"{scheme}://{host}",
+                        "No port data yet; enumerate exposed TCP services.")
+                # Before a scan nothing is known, so try the usual https port.
+                web_ports = [p for p in _WEB_PORTS if p in info.get("ports", [])] if scanned else [443]
+                port = next((p for p in web_ports if scope.allows(host, p)), None)
+                if port and not info.get("fingerprinted"):
+                    add("http_fingerprint", _web_address(host, port),
                         "Web port open (or ports unknown); fingerprint headers and banner.",
-                        "enumeration", f"Fingerprint {host}")
+                        step_target=host)
 
             gaps = [f for f in self.findings if f.category == "header-gap"]
             if gaps:
-                add("export_report", "engagement",
-                    f"{len(gaps)} host(s) have missing security headers; capture them in the report.",
-                    "analysis", "Review security-header gaps and export report")
+                why = f"{len(gaps)} host(s) have missing security headers; capture them in the report."
+                suggestions.append({"tool": "export_report", "target": "engagement", "why": why})
+                self.log_task(
+                    phase="analysis", origin="suggested", status="pending", detail=why,
+                    title="Review security-header gaps and export report",
+                )
 
             self.save()
         return suggestions
@@ -381,7 +381,7 @@ class Engagement:
         """Render the tree as a Markdown recon report (the roadmap's export)."""
         with self._lock:
             lines: list[str] = []
-            lines.append(f"# Recon report — {scope_summary.get('engagement', 'engagement')}")
+            lines.append(f"{REPORT_HEADING} — {scope_summary.get('engagement', 'engagement')}")
             lines.append("")
             lines.append(f"- **Authorized by:** {scope_summary.get('authorized_by', 'UNSPECIFIED')}")
             lines.append(f"- **Scope expires:** {scope_summary.get('expires') or 'n/a'}")

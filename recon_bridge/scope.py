@@ -219,6 +219,14 @@ class Scope:
                 f"Port {port} is outside the authorized port list for this engagement."
             )
 
+    def allows(self, target: str, port: int | None = None) -> bool:
+        """The same check as ``enforce``, as a yes or no."""
+        try:
+            self.enforce(target, port)
+        except ScopeError:
+            return False
+        return True
+
     def enforce_resolved(
         self, target: str, resolved_ips: Iterable[str], port: int | None = None
     ) -> None:
