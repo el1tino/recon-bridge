@@ -8,8 +8,9 @@ manager does it automatically). This is the only seam a new tool needs to learn.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from typing import Any, Iterable, Iterator
+from typing import Any
 
 from .audit import AuditLog
 from .config import Config
@@ -40,7 +41,7 @@ class Context:
         self.engagement = engagement
 
     @classmethod
-    def bootstrap(cls) -> "Context":
+    def bootstrap(cls) -> Context:
         config = Config.load()
         scope = Scope.load(config.scope_path)
         audit = AuditLog(config.audit_log_path)
@@ -66,7 +67,7 @@ class Context:
         arguments: dict[str, Any],
         ports: Iterable[int] = (),
         resolve: bool = False,
-    ) -> Iterator["Record"]:
+    ) -> Iterator[Record]:
         """Enforce scope + rate limit, open an audit record, yield it.
 
         With ``resolve=True`` the guard also looks up the target's addresses,
@@ -100,7 +101,7 @@ class Context:
         record.addresses = addresses
         try:
             yield record
-        except Exception as exc:  # noqa: BLE001 — we log then re-raise
+        except Exception as exc:
             self.audit.record(
                 tool=tool, target=target, arguments=arguments,
                 status="error", detail=repr(exc),

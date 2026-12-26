@@ -27,7 +27,7 @@ def run_cmd(args: list[str], timeout: int = 120) -> CmdResult:
     surface even if a target string is odd.
     """
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S603 - a fixed program, no shell
             args,
             capture_output=True,
             text=True,

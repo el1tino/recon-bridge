@@ -56,8 +56,9 @@ def _task(b, title):
         httpx.Response(302, headers={"Location": "https://elsewhere.example/"}),
         httpx.Response(200, text="<html>Sorry, something went wrong</html>"),
         httpx.Response(200, json={"error": "try later"}),
+        httpx.Response(200, json=["try later"]),
     ],
-    ids=["no connection", "timeout", "503", "redirect", "html", "not a list"],
+    ids=["no connection", "timeout", "503", "redirect", "html", "not a list", "not certificates"],
 )
 def test_a_broken_certificate_log_is_not_an_empty_result(bench, crtsh, outcome):
     crtsh(outcome)

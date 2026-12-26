@@ -36,7 +36,7 @@ class Config:
     dry_run: bool
 
     @classmethod
-    def load(cls) -> "Config":
+    def load(cls) -> Config:
         _load_dotenv()
         return cls(
             scope_path=Path(os.environ.get("RECON_BRIDGE_SCOPE", "./scope.yaml")),

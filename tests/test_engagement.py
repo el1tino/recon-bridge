@@ -95,7 +95,11 @@ def test_header_gap_triggers_report_suggestion(tmp_path):
     eng = _engagement(tmp_path)
     eng.record_http(
         "app.acme.example",
-        {"reachable": True, "final_status": 200, "security_headers_missing": ["csp", "hsts", "x-frame-options"]},
+        {
+            "reachable": True,
+            "final_status": 200,
+            "security_headers_missing": ["csp", "hsts", "x-frame-options"],
+        },
     )
     suggestions = eng.suggest_next_steps(scope)
     assert any(s["tool"] == "export_report" for s in suggestions)

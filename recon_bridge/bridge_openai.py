@@ -19,7 +19,7 @@ Two ways to reach this toolkit from the OpenAI side:
 Run::
 
     export OPENAI_API_KEY=sk-...
-    python -m recon_bridge.bridge_openai "Fingerprint https://app.example.com and list its missing security headers"
+    python -m recon_bridge.bridge_openai "Fingerprint https://app.acme.example"
 """
 
 from __future__ import annotations

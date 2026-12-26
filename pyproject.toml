@@ -17,11 +17,21 @@ dependencies = [
 [project.optional-dependencies]
 # Only needed if you want the ChatGPT / OpenAI bridge.
 openai = ["openai>=1.40.0"]
-dev = ["pytest>=8.0", "ruff>=0.6.0", "trustme>=1.2"]
+dev = ["pytest>=8.0", "ruff==0.17.8", "trustme>=1.2"]
 
 [project.scripts]
 # Launch the MCP server from the command line.
 recon-bridge = "recon_bridge.server:main"
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+# On top of ruff's own set: line length, and security checks for the package.
+extend-select = ["E501", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"] # tests use assert, made-up passwords and local servers
 
 [build-system]
 requires = ["hatchling"]

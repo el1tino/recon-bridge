@@ -36,9 +36,9 @@ from __future__ import annotations
 import datetime as _dt
 import fnmatch
 import ipaddress
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 import yaml
 
@@ -97,7 +97,7 @@ class Scope:
     # ---- loading -------------------------------------------------------
 
     @classmethod
-    def load(cls, path: Path) -> "Scope":
+    def load(cls, path: Path) -> Scope:
         if not path.exists():
             raise ScopeError(
                 f"No scope file at {path}. Refusing to run without an "

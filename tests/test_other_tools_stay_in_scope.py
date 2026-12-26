@@ -192,7 +192,10 @@ def test_a_deny_wildcard_covers_everything_below(tmp_path):
     assert not _allowed(scope, "a.b.acme.example")
 
 
-@pytest.mark.parametrize("spelling", ["kauppa.hämeen.example", "kauppa.xn--hmeen-gra.example", "kauppa.HÄMEEN.example."])
+@pytest.mark.parametrize(
+    "spelling",
+    ["kauppa.hämeen.example", "kauppa.xn--hmeen-gra.example", "kauppa.HÄMEEN.example."],
+)
 def test_every_spelling_of_a_denied_name_is_denied(tmp_path, spelling):
     scope = _scope(tmp_path, """
         expires: "2099-01-01"

@@ -52,7 +52,7 @@ def _web_address(host: str, port: int) -> str:
 
 
 def _now() -> str:
-    return _dt.datetime.now(_dt.timezone.utc).isoformat()
+    return _dt.datetime.now(_dt.UTC).isoformat()
 
 
 @dataclass
@@ -111,7 +111,7 @@ class Engagement:
     # ---- persistence ---------------------------------------------------
 
     @classmethod
-    def load(cls, path: Path) -> "Engagement":
+    def load(cls, path: Path) -> Engagement:
         eng = cls(path)
         if not path.exists():
             return eng
@@ -296,7 +296,7 @@ class Engagement:
 
     # ---- the PTT engine: suggest the next in-scope recon steps --------
 
-    def suggest_next_steps(self, scope: "Scope") -> list[dict[str, str]]:
+    def suggest_next_steps(self, scope: Scope) -> list[dict[str, str]]:
         """Derive the next recon actions from what is known, filtered to scope.
 
         Deterministic and rule-based — the "forward-passing findings" idea from

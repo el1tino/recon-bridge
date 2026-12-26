@@ -43,7 +43,7 @@ class AuditLog:
         """
         entry = {
             "id": str(uuid.uuid4()),
-            "ts": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+            "ts": _dt.datetime.now(_dt.UTC).isoformat(),
             "operator": self._operator,
             "operator_host": self._host,
             "tool": tool,
@@ -54,10 +54,9 @@ class AuditLog:
             "result_summary": result_summary or {},
         }
         line = json.dumps(entry, ensure_ascii=False)
-        with _lock:
-            with self.path.open("a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
-                fh.flush()
+        with _lock, self.path.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+            fh.flush()
         return entry["id"]
 
 

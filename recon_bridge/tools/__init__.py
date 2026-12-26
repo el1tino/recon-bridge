@@ -8,8 +8,9 @@ server and the bridge separately.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from .dns_lookup import dns_lookup
 from .engagement_tools import (
@@ -83,7 +84,7 @@ REGISTRY: list[ToolSpec] = [
                 "ports": {
                     "type": "array",
                     "items": {"type": "integer"},
-                    "description": "Optional explicit port list; defaults to the ports in the scope file, or a common set.",
+                    "description": "Ports to scan; defaults to the ones in the scope file, or a common set.",
                 },
                 "service_detection": {
                     "type": "boolean",

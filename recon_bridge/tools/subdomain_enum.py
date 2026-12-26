@@ -84,7 +84,7 @@ def _query_crtsh(domain: str) -> set[str]:
         rows = resp.json()
     except ValueError as exc:
         raise ValueError("the answer was not the expected JSON") from exc
-    if not isinstance(rows, list):
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError("the answer was not a list of certificates")
 
     names: set[str] = set()
